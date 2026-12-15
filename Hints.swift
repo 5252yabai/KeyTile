@@ -6,6 +6,10 @@ struct Hint {
     let title: String
     var webRole: String? = nil
     var isTab = false
+    var isPressGroup = false
+    var tabBar: AXUIElement?
+    var usesPress: Bool { isTab || isPressGroup || tabBar != nil }
+    private var retriesHit: Bool { webRole != nil || isPressGroup }
     var center: CGPoint { CGPoint(x:frame.midX,y:frame.midY) }
 
     static let alphabet = Array("ASDFJKL;GHQWERTYUIOPZXCVBNM,.")
@@ -53,26 +57,55 @@ struct Hint {
         webControl(role,subrole:role == "AXRow" ? attribute(element,kAXSubroleAttribute) as? String : nil)
     }
 
+    // Helium places the new-tab button in a group immediately after the tab list.
+    private static func tabBarContainer(_ button: AXUIElement) -> AXUIElement? {
+        guard let buttons = related(button,kAXParentAttribute),
+              let strip = related(buttons,kAXParentAttribute),
+              let parts = attribute(strip,kAXChildrenAttribute) as? [AXUIElement],
+              parts.count == 2, CFEqual(parts[1],buttons),
+              attribute(parts[0],kAXRoleAttribute) as? String == kAXTabGroupRole else { return nil }
+        return related(strip,kAXParentAttribute)
+    }
+
+    private static func bounds(_ element: AXUIElement) -> CGRect? {
+        guard let v = attribute(element,kAXPositionAttribute), CFGetTypeID(v) == AXValueGetTypeID(),
+              let z = attribute(element,kAXSizeAttribute), CFGetTypeID(z) == AXValueGetTypeID() else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard AXValueGetValue(v as! AXValue,.cgPoint,&origin),
+              AXValueGetValue(z as! AXValue,.cgSize,&size) else { return nil }
+        return CGRect(origin:origin,size:size)
+    }
+
+    private enum Hit { case match, child, miss }
+
     // An icon can belong to a button, but a nested button owns its own click.
-    private func hitTest(at point: CGPoint, using system: AXUIElement) -> Bool {
+    private func hitTest(at point: CGPoint, using system: AXUIElement) -> Hit {
         var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success else { return false }
-        // Helium returns a chain of sidebar groups instead of a tab at this point.
+        guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success else { return .miss }
+        // Helium reports a non-interactive sibling overlay spanning the whole tab bar.
+        if let tabBar, let hit, let parent = Self.related(hit,kAXParentAttribute), CFEqual(parent,tabBar),
+           Self.attribute(hit,kAXRoleAttribute) as? String == kAXGroupRole, !Self.supportsPress(hit),
+           let bar = Self.bounds(tabBar), Self.bounds(hit) == bar { return .match }
         let tabWindow = isTab ? Self.related(element,kAXWindowAttribute) : nil
         var onlyGroups = isTab
         for _ in 0..<10 {
-            guard let node = hit else { return false }
-            if CFEqual(node,element) { return true }
+            guard let node = hit else { return .miss }
+            if CFEqual(node,element) { return .match }
             if onlyGroups {
-                if let tabWindow, CFEqual(node,tabWindow) { return true }
+                if let tabWindow, CFEqual(node,tabWindow) { return .match }
                 onlyGroups = Self.attribute(node,kAXRoleAttribute) as? String == kAXGroupRole
             }
-            if webRole != nil, let role = Self.attribute(node,kAXRoleAttribute) as? String,
-               Self.webControl(node,role:role) { return false }
-            if Self.supportsPress(node) { return false }
+            if retriesHit, let role = Self.attribute(node,kAXRoleAttribute) as? String,
+               Self.webControl(node,role:role) { return .miss }
+            if Self.supportsPress(node) {
+                // Slack wraps each channel in its own pressable child. Retrying the row cannot win.
+                if webRole == "AXRow" || isPressGroup, let parent = Self.related(node,kAXParentAttribute),
+                   CFEqual(parent,element) { return .child }
+                return .miss
+            }
             hit = Self.related(node,kAXParentAttribute)
         }
-        return false
+        return .miss
     }
 
     struct WebRetry {
@@ -94,11 +127,15 @@ struct Hint {
     }
 
     private func reachable(at point: CGPoint, using system: AXUIElement) -> Bool {
-        if hitTest(at:point,using:system) { return true }
-        guard webRole != nil else { return false }
+        let hit = hitTest(at:point,using:system)
+        guard hit == .miss, retriesHit else { return hit == .match }
         // Chromium may initially return the content behind a sticky header.
         usleep(useconds_t(WebRetry.delay))
-        return hitTest(at:point,using:system)
+        let retry = hitTest(at:point,using:system)
+        // Slack sometimes still reports AXOutline after 10 ms. Only wait again for a chosen group.
+        guard retry == .miss, isPressGroup else { return retry == .match }
+        usleep(20_000)
+        return hitTest(at:point,using:system) == .match
     }
 
     func stillValid(at point: CGPoint) -> Bool {
@@ -109,13 +146,14 @@ struct Hint {
             guard Self.attribute(element,kAXRoleAttribute) as? String == webRole,
                   Self.webControl(element,role:webRole) else { return false }
         } else if !Self.supportsPress(element) { return false }
-        if isTab {
-            guard Self.attribute(element,kAXSubroleAttribute) as? String == "AXTabButton",
-                  let v = Self.attribute(element,kAXPositionAttribute), CFGetTypeID(v) == AXValueGetTypeID(),
-                  let z = Self.attribute(element,kAXSizeAttribute), CFGetTypeID(z) == AXValueGetTypeID() else { return false }
-            var origin = CGPoint.zero, size = CGSize.zero
-            guard AXValueGetValue(v as! AXValue,.cgPoint,&origin), AXValueGetValue(z as! AXValue,.cgSize,&size),
-                  CGRect(origin:origin,size:size).contains(point) else { return false }
+        if usesPress {
+            if isTab, Self.attribute(element,kAXSubroleAttribute) as? String != "AXTabButton" { return false }
+            if isPressGroup, Self.attribute(element,kAXRoleAttribute) as? String != kAXGroupRole { return false }
+            if let tabBar {
+                guard Self.attribute(element,kAXRoleAttribute) as? String == kAXButtonRole,
+                      let current = Self.tabBarContainer(element), CFEqual(current,tabBar) else { return false }
+            }
+            guard Self.bounds(element)?.contains(point) == true else { return false }
         }
         return reachable(at:point,using:system)
     }
@@ -143,6 +181,10 @@ struct Hint {
         return (role,children)
     }
 
+    static func isCandidate(role: String, semantic: Bool, press: @autoclosure () -> Bool) -> Bool {
+        ![kAXToolbarRole,kAXStaticTextRole,kAXScrollAreaRole,kAXWindowRole].contains(role) && (semantic || press())
+    }
+
     static func scan(_ scope: HintScope, preview: @MainActor ([Hint]) -> Void) async -> [Hint] {
         let window = scope.window, screen = scope.screen
         let system = AXUIElementCreateSystemWide()
@@ -163,7 +205,8 @@ struct Hint {
         while !Task.isCancelled, clock.now < deadline {
             if next < queue.count, retry.map({ clock.now >= $0.due }) ?? true {
                 let (hint,point) = queue[next]
-                if hint.hitTest(at:point,using:system) {
+                let hit = hint.hitTest(at:point,using:system)
+                if hit == .match {
                     found.append(hint)
                     if first.isEmpty, found.count >= threshold {
                         // Rows can be superseded by nested links. Wait for two-key codes to be certain.
@@ -175,7 +218,7 @@ struct Hint {
                             threshold += alphabet.count + 1 - batch.count
                         }
                     }
-                } else if hint.webRole != nil {
+                } else if hit == .miss, hint.retriesHit {
                     if retry == nil {
                         retry = WebRetry(start:clock.now)
                         continue
@@ -201,8 +244,7 @@ struct Hint {
             }
             for child in children.reversed() { stack.append((child,inWeb)) }
             let semantic = inWeb && webControl(e,role:role)
-            guard ![kAXGroupRole,kAXToolbarRole,kAXStaticTextRole,kAXScrollAreaRole,kAXWindowRole].contains(role),
-                  semantic || supportsPress(e) else { continue }
+            guard isCandidate(role:role,semantic:semantic,press:supportsPress(e)) else { continue }
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(e,attributes,[],&values) == .success,
                   let fields = values as? [AnyObject], fields.count == 6, fields[0] as? Bool == true,
@@ -225,7 +267,8 @@ struct Hint {
             let tab = !inWeb && role == kAXRadioButtonRole &&
                 attribute(e,kAXSubroleAttribute) as? String == "AXTabButton"
             let hint = Hint(element:e,frame:frame.offsetBy(dx:-screen.minX,dy:-screen.minY),title:title,
-                            webRole:semantic ? role : nil,isTab:tab)
+                            webRole:semantic ? role : nil,isTab:tab,isPressGroup:role == kAXGroupRole,
+                            tabBar:!inWeb && role == kAXButtonRole ? tabBarContainer(e) : nil)
             queue.append((hint,point))
         }
         return unique(found,keeping:first)

@@ -556,12 +556,12 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             fallback("대상이 변경되어 중단했습니다 · \(hintShortcut) 다시 탐색")
             return
         }
-        if let hint, hint.isTab, !checking, !right, !double, !moveOnly {
+        if let hint, hint.usesPress, !checking, !right, !double, !moveOnly {
             if AXUIElementPerformAction(hint.element,kAXPressAction as CFString) == .success {
                 panel.orderOut(nil)
             } else {
                 canvas.hints = []
-                fallback("탭을 선택할 수 없습니다 · \(hintShortcut) 다시 탐색")
+                fallback("대상을 선택할 수 없습니다 · \(hintShortcut) 다시 탐색")
             }
             return
         }
@@ -669,6 +669,15 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             precondition(labels.joined().allSatisfy { Hint.keys.values.contains($0) && $0 != "/" })
         }
         show(screen,hints:true)
+        precondition(Hint.isCandidate(role:kAXGroupRole,semantic:false,press:true))
+        precondition(!Hint.isCandidate(role:kAXGroupRole,semantic:false,press:false))
+        precondition(!Hint.isCandidate(role:kAXStaticTextRole,semantic:false,press:true))
+        let channel = Hint(element:element,frame:row.frame.insetBy(dx:7,dy:0),title:"channel",isPressGroup:true)
+        let sidebar = Hint.unique([row,channel])
+        precondition(sidebar.count == 1 && sidebar[0].isPressGroup && sidebar[0].usesPress)
+        precondition(Hint.unique([row,channel],keeping:[channel]).count == 1)
+        let newTab = Hint(element:element,frame:row.frame,title:"+",tabBar:element)
+        precondition(newTab.usesPress && !newTab.isTab && !link.usesPress)
         let scope = HintScope(pid:getpid(),screen:screen.frame,window:element)
         let warm = cache.load(scope,preload:true)
         precondition(cache.load(scope,preload:false) == warm)
