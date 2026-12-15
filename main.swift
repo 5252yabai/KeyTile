@@ -86,7 +86,7 @@ final class Canvas: NSView {
         var seen = Set<Hint.Identity>()
         let items = candidates.filter { seen.insert($0.identity).inserted }
         // Don't turn a pending second keystroke into a one-key click.
-        let twoKeys = items.count > Hint.alphabet.count || assigned.first?.count == 2
+        let twoKeys = preview || items.count > Hint.alphabet.count || assigned.first?.count == 2
         guard let keys = labels.assign(items,in:scope,preview:preview,twoKeys:twoKeys) else { return }
         hints = items
         displayedScope = scope
@@ -98,8 +98,20 @@ final class Canvas: NSView {
     }
 
     private var labeled: [(String,Hint)] {
-        if grid.history.isEmpty, query.isEmpty, !assigned.isEmpty {
-            return Array(zip(assigned,hints))
+        if grid.history.isEmpty, !assigned.isEmpty {
+            if query.isEmpty { return Array(zip(assigned,hints)) }
+            var matches = zip(assigned,hints).filter { $0.1.matches(query) }
+            // Late arrivals must not renumber search results. Beyond the label
+            // limit, matching controls may use keys hidden by the current filter.
+            if hints.count > assigned.count {
+                let used = Set(matches.map { $0.0 })
+                var free = assigned.lazy.filter { !used.contains($0) }.makeIterator()
+                for hint in hints.dropFirst(assigned.count) where hint.matches(query) {
+                    guard let key = free.next() else { break }
+                    matches.append((key,hint))
+                }
+            }
+            return matches
         }
         let items = Array(hints.lazy.filter { self.grid.rect.contains($0.center) && $0.matches(self.query) }.prefix(Hint.limit))
         return items.enumerated().map { (Hint.code($0.offset,total:items.count),$0.element) }
@@ -296,7 +308,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                     self.prepareHints()
                 }
             } else {
-                self.invalidateHints()
+                self.invalidateScreen()
                 if event.type == .smartMagnify || event.type == .magnify,
                    let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                    let point = CGEvent(source:nil)?.location {
@@ -352,7 +364,18 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
-    @objc func applicationSwitched(_ notification: Notification) { invalidateHints() }
+    @objc func applicationSwitched(_ notification: Notification) { invalidateScreen() }
+    func invalidateScreen() {
+        invalidateHints()
+        guard panel.isVisible, canvas.loading else { return }
+        if canvas.hintMode {
+            panel.orderOut(nil)
+        } else {
+            scan?.cancel()
+            canvas.loading = false
+            canvas.hints = []
+        }
+    }
     func invalidateHints() {
         preload?.cancel()
         cache.invalidate()
@@ -430,12 +453,13 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 hintScope = scope
                 let work = cache.load(scope,preload:false) { [weak self] batch in
                     guard let self, self.hintScope == scope, self.canvas.loading, self.canvas.hintMode,
-                          self.canvas.grid.history.isEmpty, self.search.isHidden,
+                          self.panel.isVisible, self.canvas.grid.history.isEmpty,
                           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                     self.canvas.present(batch,in:scope,preview:true)
                 }
                 let scanned = await withTaskCancellationHandler(operation:{ await work.value },onCancel:{ work.cancel() })
                 guard !Task.isCancelled else { return }
+                guard let scanned, !work.isCancelled else { panel.orderOut(nil); return }
                 result = scanned.hints
                 if hints, !scanned.pages.isEmpty {
                     if #available(macOS 14, *), CGPreflightScreenCaptureAccess() {
@@ -458,6 +482,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                         if !normal.isEmpty {
                             let fresh = await Hint.scan(scope) { _ in }
                             guard !Task.isCancelled else { return }
+                            guard let fresh else { panel.orderOut(nil); return }
                             result += fresh.hints.filter { hint in
                                 hint.webArea.map(normal.contains) == true
                             }
@@ -472,6 +497,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                         }
                     }
                 }
+            }
+            if let scope {
+                let current = await HintScope.current(pid:pid,screen:frame)
+                guard !Task.isCancelled else { return }
+                guard current == scope else { panel.orderOut(nil); return }
             }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                 panel.orderOut(nil)
@@ -544,7 +574,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 canvas.hintMode = false
             }
         case 44:
-            if canvas.loading { canvas.hints = [] }
             canvas.prefix = ""
             search.frame = CGRect(x:canvas.bounds.midX-160,y:38,width:320,height:28)
             search.isHidden = false
@@ -668,6 +697,10 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             return
         }
         if let hint, hint.usesPress, !checking, !right, !double, !moveOnly {
+            // A native button can finish its press animation after the 100 ms hit-test
+            // timeout. Wait on this element only. Never repeat a possibly delivered press.
+            AXUIElementSetMessagingTimeout(hint.element,0.5)
+            defer { AXUIElementSetMessagingTimeout(hint.element,0) }
             if AXUIElementPerformAction(hint.element,kAXPressAction as CFString) == .success {
                 panel.orderOut(nil)
             } else {
@@ -914,7 +947,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     }
 }
 
+#if SCAN_TESTS
+await checkScan()
+#else
 let app = NSApplication.shared
 let controller = MainActor.assumeIsolated { Controller() }
 app.delegate = controller
 app.run()
+#endif

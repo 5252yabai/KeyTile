@@ -2,11 +2,6 @@ import AppKit
 import ScreenCaptureKit
 import Vision
 
-struct HintScan {
-    let hints: [Hint]
-    let pages: [AXUIElement:ZoomPage]
-}
-
 // All geometry here is in global Quartz points until the final Hint is built.
 struct ZoomPage {
     let content: CGRect

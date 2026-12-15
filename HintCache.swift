@@ -44,10 +44,11 @@ struct ZoomHistory {
 @MainActor
 final class HintCache {
     private final class Preview {
-        var first: [Hint]?
+        var latest: [Hint]?
         var show: (([Hint]) -> Void)?
     }
-    private var entry: (scope: HintScope, task: Task<HintScan,Never>, preview: Preview)?
+    private var entry: (scope: HintScope, task: Task<HintScan?,Never>, preview: Preview)?
+    private var preloadLimit: Task<Void,Never>?
     private var expiry: Task<Void,Never>?
     private var observer: AXObserver?
 
@@ -89,6 +90,8 @@ final class HintCache {
     private var requested = false
 
     func invalidate() {
+        preloadLimit?.cancel()
+        preloadLimit = nil
         expiry?.cancel()
         expiry = nil
         if !requested { entry?.task.cancel() }
@@ -99,12 +102,13 @@ final class HintCache {
         }
     }
 
-    func load(_ scope: HintScope, preload: Bool, preview: (([Hint]) -> Void)? = nil) -> Task<HintScan,Never> {
+    func load(_ scope: HintScope, preload: Bool, preview: (([Hint]) -> Void)? = nil) -> Task<HintScan?,Never> {
         if let entry, entry.scope == scope, !entry.task.isCancelled {
             if !preload {
+                preloadLimit?.cancel()
                 requested = true
                 entry.preview.show = preview
-                if let first = entry.preview.first { preview?(first) }
+                if let latest = entry.preview.latest { preview?(latest) }
             }
             return entry.task
         }
@@ -114,20 +118,29 @@ final class HintCache {
         let progress = Preview()
         progress.show = preview
         let task = Task(priority:.userInitiated) {
-            defer { progress.first = nil; progress.show = nil }
+            defer { progress.latest = nil; progress.show = nil }
             await locating?.value
             let areas = history.keys.isEmpty ? [] : history.areas(in:ZoomHistory.session(scope.pid))
             return await Hint.scan(scope,pinched:areas) { batch in
                 guard !Task.isCancelled else { return }
-                progress.first = batch
+                progress.latest = batch
                 progress.show?(batch)
             }
         }
         entry = (scope,task,progress)
+        // A modifier-only preload has no panel to request continued scanning.
+        if preload {
+            preloadLimit = Task { [weak self] in
+                try? await Task.sleep(nanoseconds:1_200_000_000)
+                guard !Task.isCancelled, self?.entry?.task == task, self?.requested == false else { return }
+                self?.invalidate()
+            }
+        }
         expiry = Task { [weak self] in
             let result = await task.value
             guard !Task.isCancelled else { return }
-            if !result.hints.isEmpty && result.pages.isEmpty {
+            self?.preloadLimit?.cancel()
+            if let result, !result.hints.isEmpty && result.pages.isEmpty {
                 try? await Task.sleep(nanoseconds:1_500_000_000)
             }
             if !Task.isCancelled { self?.invalidate() }

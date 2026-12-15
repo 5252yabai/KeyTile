@@ -31,7 +31,7 @@ struct Hint {
         default: return false
         }
     }
-    private var retriesHit: Bool { webRole != nil || isPressGroup }
+    var retriesHit: Bool { webRole != nil || isPressGroup }
     var center: CGPoint { CGPoint(x:frame.midX,y:frame.midY) }
 
     static let alphabet = Array("ASDFJKL;GHQWERTYUIOPZXCVBNM,.")
@@ -97,8 +97,6 @@ struct Hint {
               AXValueGetValue(z as! AXValue,.cgSize,&size) else { return nil }
         return CGRect(origin:origin,size:size)
     }
-
-    private enum Hit { case match, child, miss }
 
     // An icon can belong to a button, but a nested button owns its own click.
     private func hitTest(at point: CGPoint, using system: AXUIElement) -> Hit {
@@ -318,58 +316,15 @@ struct Hint {
         }
     }
 
-    static func scan(_ scope: HintScope, pinched: Set<CFHashCode> = [], preview: @MainActor ([Hint]) -> Void) async -> HintScan {
+    static func scan(_ scope: HintScope, pinched: Set<CFHashCode> = [], preview: @MainActor ([Hint]) -> Void) async -> HintScan? {
         var zoomed = [AXUIElement:ZoomPage]()
         let window = scope.window, screen = scope.screen
+        let initialFrame = bounds(window)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.12)
         let attributes = [kAXEnabledAttribute,kAXPositionAttribute,kAXSizeAttribute,
                           kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute,kAXIdentifierAttribute] as CFArray
-        var stack: [(AXUIElement,AXUIElement?)] = [(window,nil)]
-        var webAreas = [(AXUIElement,AXUIElement)]()
-        var found = [Hint]()
-        var first = [Hint]()
-        var threshold = alphabet.count + 1
-        let clock = ContinuousClock()
-        let deadline = clock.now + .milliseconds(1200)
-        // Keep probing the same point until resolved. Traverse the tree between probes.
-        var retry: WebRetry?
-        var queue = [(hint: Hint, point: CGPoint)]()
-        var next = 0
-        while !Task.isCancelled, clock.now < deadline {
-            if next < queue.count, retry.map({ clock.now >= $0.due }) ?? true {
-                let (hint,point) = queue[next]
-                let hit = hint.hitTest(at:point,using:system)
-                if hit == .match {
-                    found.append(hint)
-                    if first.isEmpty, found.count >= threshold {
-                        // Rows can be superseded by nested links. Wait for two-key codes to be certain.
-                        let batch = unique(found.filter { $0.webRole != "AXRow" })
-                        if batch.count > alphabet.count {
-                            first = batch
-                            await preview(batch)
-                        } else {
-                            threshold += alphabet.count + 1 - batch.count
-                        }
-                    }
-                } else if hit == .miss, hint.retriesHit {
-                    if retry == nil {
-                        retry = WebRetry(start:clock.now)
-                        continue
-                    }
-                    if retry?.retryAfterMiss() == true { continue }
-                }
-                retry = nil
-                next += 1
-                continue
-            }
-            // Inspect the window controls before a long document consumes the scan budget.
-            if stack.isEmpty, let area = webAreas.popLast() { stack.append(area) }
-            guard let (e,webArea) = stack.popLast() else {
-                guard let retry else { break }
-                try? await clock.sleep(until:min(retry.due,deadline))
-                continue
-            }
+        let found = await collect(scope,inspect:{ e, webArea, tree in
             let (role,children) = node(e)
             let inWeb = webArea != nil
             if let webArea, role == kAXStaticTextRole {
@@ -377,24 +332,24 @@ struct Hint {
                    let text = attribute(e,kAXValueAttribute) as? String {
                     zoomed[webArea]?.addText(text,frame,element:e)
                 }
-                continue
+                return nil
             }
             if !inWeb && role == "AXWebArea" {
                 zoomed[e] = zoomPage(e,pinched:pinched.contains(CFHash(e)))
-                for child in children.reversed() { webAreas.append((child,e)) }
-                continue
+                tree.append(children,in:e)
+                return nil
             }
-            for child in children.reversed() { stack.append((child,webArea)) }
+            tree.append(children,in:webArea)
             let semantic = inWeb && webControl(e,role:role)
-            guard isCandidate(role:role,semantic:semantic,press:supportsPress(e)) else { continue }
+            guard isCandidate(role:role,semantic:semantic,press:supportsPress(e)) else { return nil }
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(e,attributes,[],&values) == .success,
                   let fields = values as? [AnyObject], fields.count == 7, fields[0] as? Bool == true,
-                  CFGetTypeID(fields[1]) == AXValueGetTypeID(), CFGetTypeID(fields[2]) == AXValueGetTypeID() else { continue }
+                  CFGetTypeID(fields[1]) == AXValueGetTypeID(), CFGetTypeID(fields[2]) == AXValueGetTypeID() else { return nil }
             var origin = CGPoint.zero, size = CGSize.zero
             guard AXValueGetValue(fields[1] as! AXValue,.cgPoint,&origin),
                   AXValueGetValue(fields[2] as! AXValue,.cgSize,&size),
-                  size.width > 0, size.height > 0 else { continue }
+                  size.width > 0, size.height > 0 else { return nil }
             var frame = CGRect(origin:origin,size:size)
             // Expanded tree items include every descendant. Aim only at the header.
             if semantic && role == "AXRow", let header = children.first,
@@ -402,29 +357,35 @@ struct Hint {
                AXValueGetValue(value as! AXValue,.cgSize,&size), size.height > 0 {
                 frame.size.height = min(frame.height,size.height)
             }
-            if inWeb && (frame.height < 2 || frame.width < 2) { continue }
+            if inWeb && (frame.height < 2 || frame.width < 2) { return nil }
             let point = CGPoint(x:frame.midX,y:frame.midY)
             // A pinch scales AX frames, but the visual viewport can pan independently.
             if let webArea, zoomed[webArea] != nil {
-                guard semantic || role == kAXGroupRole, role != "AXRow", frame.height >= 8, frame.width >= 8 else { continue }
+                guard semantic || role == kAXGroupRole, role != "AXRow", frame.height >= 8, frame.width >= 8 else { return nil }
                 let name = fields[3...4].compactMap { $0 as? String }.first(where:{ !$0.isEmpty }) ?? ""
                 let hint = Hint(element:e,frame:frame,title:name,webRole:semantic ? role : nil,
                                 isPressGroup:role == kAXGroupRole,webArea:webArea,identifier:fields[6] as? String)
                 zoomed[webArea]?.controls.append(hint)
                 if role == kAXButtonRole { zoomed[webArea]?.addText(name,frame) }
-                continue
+                return nil
             }
-            guard screen.contains(point) else { continue }
+            guard screen.contains(point) else { return nil }
             let title = fields[3...5].compactMap { $0 as? String }.joined(separator:" ")
             let tab = !inWeb && role == kAXRadioButtonRole &&
                 attribute(e,kAXSubroleAttribute) as? String == "AXTabButton"
-            let hint = Hint(element:e,frame:frame.offsetBy(dx:-screen.minX,dy:-screen.minY),title:title,
-                            webRole:semantic ? role : nil,isTab:tab,isPressGroup:role == kAXGroupRole,
-                            tabBar:!inWeb && role == kAXButtonRole ? tabBarContainer(e) : nil,
-                            webArea:webArea,identifier:fields[6] as? String)
-            queue.append((hint,point))
-        }
-        return HintScan(hints:unique(found,keeping:first),pages:zoomed)
+            return Hint(element:e,frame:frame.offsetBy(dx:-screen.minX,dy:-screen.minY),title:title,
+                        webRole:semantic ? role : nil,isTab:tab,isPressGroup:role == kAXGroupRole,
+                        tabBar:!inWeb && role == kAXButtonRole ? tabBarContainer(e) : nil,
+                        webArea:webArea,identifier:fields[6] as? String)
+        },probe:{ hint in
+            let point = CGPoint(x:hint.center.x+screen.minX,y:hint.center.y+screen.minY)
+            return hint.hitTest(at:point,using:system)
+        },isCurrent:{
+            guard let current = focusedWindow(scope.pid) else { return false }
+            return CFEqual(current,window) && document(current) == scope.document && bounds(current) == initialFrame
+        },preview:preview)
+        guard let found else { return nil }
+        return HintScan(hints:found,pages:zoomed)
     }
 
     private var positionKey: [Int] { [Int(center.x),Int(center.y)] }
