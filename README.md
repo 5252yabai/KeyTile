@@ -2,11 +2,13 @@
 
 macOS 메뉴 막대에서 실행하는 키보드 클릭 도구입니다. 버튼과 링크는 표시된 키로, 캔버스의 한 점은 격자로 선택합니다.
 
-[![예제 달력에서 Control Command B를 누르고 S, A로 30일을 클릭하는 실제 녹화](docs/media/date.gif)](docs/media/date.mp4)
+클릭 대상 선택은 **⌃⌘E**입니다. 아래 영상은 변경 전 단축키로 촬영했습니다.
+
+[![예제 달력에서 S, A로 30일을 클릭하는 실제 녹화](docs/media/date.gif)](docs/media/date.mp4)
 
 | 선택할 대상 | 시작 키 | 다음 동작 |
 | --- | --- | --- |
-| 버튼 · 링크 · 탭 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>B</kbd> | 표시된 한두 글자를 순서대로 입력 |
+| 버튼 · 링크 · 탭 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>E</kbd> | 표시된 한두 글자를 순서대로 입력 |
 | 화면의 한 점 | <kbd>⌃</kbd> <kbd>⌘</kbd> <kbd>G</kbd> | 영역을 좁힌 뒤 <kbd>Return</kbd> |
 
 **macOS 13 이상** · 소스에서 빌드 · 손쉬운 사용 권한 필요

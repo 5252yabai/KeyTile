@@ -225,7 +225,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     var hotKey: EventHotKeyRef?
     var hintHotKey: EventHotKeyRef?
     var shortcut = "⌃⌘G"
-    var hintShortcut = "⌃⌘B"
+    var hintShortcut = "⌃⌘E"
     var search: NSTextField { canvas.search }
     let cache = HintCache()
     var preload: Task<Void,Never>?
@@ -286,7 +286,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             EventHotKeyID(signature:0x4B54494C,id:1),GetApplicationEventTarget(),0,&hotKey) != noErr {
             shortcut = "단축키 등록 실패"
         }
-        if status != noErr || RegisterEventHotKey(UInt32(kVK_ANSI_B),UInt32(controlKey | cmdKey),
+        if status != noErr || RegisterEventHotKey(UInt32(kVK_ANSI_E),UInt32(controlKey | cmdKey),
             EventHotKeyID(signature:0x4B54494C,id:2),GetApplicationEventTarget(),0,&hintHotKey) != noErr {
             hintShortcut = "단축키 등록 실패"
         }
