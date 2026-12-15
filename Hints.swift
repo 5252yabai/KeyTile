@@ -57,7 +57,7 @@ struct Hint {
         webControl(role,subrole:role == "AXRow" ? attribute(element,kAXSubroleAttribute) as? String : nil)
     }
 
-    // Helium places the new-tab button in a group immediately after the tab list.
+    // A vertical tab strip can group the new-tab button immediately after the tab list.
     private static func tabBarContainer(_ button: AXUIElement) -> AXUIElement? {
         guard let buttons = related(button,kAXParentAttribute),
               let strip = related(buttons,kAXParentAttribute),
@@ -82,7 +82,7 @@ struct Hint {
     private func hitTest(at point: CGPoint, using system: AXUIElement) -> Hit {
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success else { return .miss }
-        // Helium reports a non-interactive sibling overlay spanning the whole tab bar.
+        // A non-interactive sibling overlay may span the whole tab bar.
         if let tabBar, let hit, let parent = Self.related(hit,kAXParentAttribute), CFEqual(parent,tabBar),
            Self.attribute(hit,kAXRoleAttribute) as? String == kAXGroupRole, !Self.supportsPress(hit),
            let bar = Self.bounds(tabBar), Self.bounds(hit) == bar { return .match }
@@ -183,6 +183,53 @@ struct Hint {
 
     static func isCandidate(role: String, semantic: Bool, press: @autoclosure () -> Bool) -> Bool {
         ![kAXToolbarRole,kAXStaticTextRole,kAXScrollAreaRole,kAXWindowRole].contains(role) && (semantic || press())
+    }
+
+    // Require both a web URL handler and Chromium resources. Other macOS apps
+    // can expose the same accessibility attribute, including desktop editors.
+    static func isChromiumBrowser(_ bundle: Bundle) -> Bool {
+        guard let types = bundle.object(forInfoDictionaryKey:"CFBundleURLTypes") as? [[String:Any]],
+              types.contains(where:{ ($0["CFBundleURLSchemes"] as? [String])?.contains("https") == true }),
+              let folder = bundle.privateFrameworksURL,
+              let frameworks = try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)
+        else { return false }
+        return frameworks.contains {
+            $0.pathExtension == "framework" &&
+                FileManager.default.fileExists(atPath:$0.appendingPathComponent("Resources/chrome_100_percent.pak").path)
+        }
+    }
+
+    // Chromium may return .notImplemented after accepting the request. Check the flag.
+    static func requestWebAccessibility(_ pid: pid_t) async -> Bool {
+        guard !Task.isCancelled,
+              let url = NSRunningApplication(processIdentifier:pid)?.bundleURL,
+              let bundle = Bundle(url:url), isChromiumBrowser(bundle) else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app,0.12)
+        let key = "AXEnhancedUserInterface"
+        guard attribute(app,key) as? Bool == false, !Task.isCancelled,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        _ = AXUIElementSetAttributeValue(app,key as CFString,kCFBooleanTrue)
+        return attribute(app,key) as? Bool == true
+    }
+
+    // Chromium delays renderer accessibility by about two seconds. Keep that wait
+    // separate from the scan budget and stop early when the document is ready.
+    static func waitForWeb(_ scope: HintScope, since start: ContinuousClock.Instant) async {
+        let clock = ContinuousClock()
+        let deadline = start + .milliseconds(2600)
+        while !Task.isCancelled, clock.now < deadline {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == scope.pid,
+                  let window = focusedWindow(scope.pid), CFEqual(window,scope.window) else { return }
+            var stack = [window]
+            for _ in 0..<128 {
+                guard !Task.isCancelled, clock.now < deadline, let element = stack.popLast() else { break }
+                let (role,children) = node(element)
+                if role == "AXWebArea" && !children.isEmpty { return }
+                stack.append(contentsOf:children)
+            }
+            try? await clock.sleep(until:min(clock.now + .milliseconds(200),deadline))
+        }
     }
 
     static func scan(_ scope: HintScope, preview: @MainActor ([Hint]) -> Void) async -> [Hint] {

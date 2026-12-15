@@ -66,6 +66,7 @@ final class Canvas: NSView {
     var query = "" { didSet { needsDisplay = true } }
     var prefix = "" { didSet { needsDisplay = true } }
     var hover = false { didSet { needsDisplay = true } }
+    var preparingWeb = false { didSet { needsDisplay = true } }
     var loading = false { didSet { needsDisplay = true } }
     var snap: Hint? {
         guard !grid.history.isEmpty, grid.divisible, snapshot == nil, !hintMode else { return nil }
@@ -87,7 +88,8 @@ final class Canvas: NSView {
 
     func drawHints() {
         let items = matches
-        let help = loading && hints.isEmpty ? "클릭 대상 찾는 중…" :
+        let help = preparingWeb ? "웹 접근성 준비 중…    Esc 취소" :
+            loading && hints.isEmpty ? "클릭 대상 찾는 중…" :
             !search.isHidden ? "검색 결과  \(items.count)    ↵ 선택    Esc 취소" :
             "\(hover ? "이동" : "클릭")  \(choices.count)    / 검색    ⇧ 우클릭    Space 전환    Esc 닫기"
         let layout = HintLayout(items,bounds:bounds,guideSize:CGSize(width:300,height:26),
@@ -231,6 +233,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     var preload: Task<Void,Never>?
     var scan: Task<Void,Never>?
     var hintScope: HintScope?
+    var webStartup: (pid: pid_t, start: ContinuousClock.Instant)?
     var columns = UserDefaults.standard.integer(forKey:"columns")
     var capture: Task<Void,Never>?
     var checkedPoint: CGPoint?
@@ -350,6 +353,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         scan?.cancel()
         scan = nil
         hintScope = nil
+        canvas.preparingWeb = false
         canvas.loading = false
         canvas.hints = []
         canvas.hintMode = false
@@ -371,11 +375,29 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         }
         let frame = CGRect(origin:quartzPoint(.zero,screen:screen),size:screen.frame.size)
         canvas.loading = true
-        scan = Task { @MainActor in
+        scan = Task { @MainActor [self] in
             let scope = await HintScope.current(pid:pid,screen:frame)
             guard !Task.isCancelled else { return }
             var result = [Hint]()
             if let scope {
+                if hints, await Hint.requestWebAccessibility(pid) {
+                    webStartup = (pid,.now)
+                }
+                guard !Task.isCancelled else { return }
+                if hints, let startup = webStartup, startup.pid == pid {
+                    canvas.preparingWeb = true
+                    await Hint.waitForWeb(scope,since:startup.start)
+                    let current = await HintScope.current(pid:pid,screen:frame)
+                    guard !Task.isCancelled else { return }
+                    canvas.preparingWeb = false
+                    guard current == scope, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                        panel.orderOut(nil)
+                        return
+                    }
+                    webStartup = nil
+                    // A preloaded result can contain just the browser toolbar.
+                    invalidateHints()
+                }
                 hintScope = scope
                 let work = cache.load(scope,preload:false) { [weak self] batch in
                     guard let self, self.hintScope == scope, self.canvas.loading, self.canvas.hintMode,
@@ -681,6 +703,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         let scope = HintScope(pid:getpid(),screen:screen.frame,window:element)
         let warm = cache.load(scope,preload:true)
         precondition(cache.load(scope,preload:false) == warm)
+        precondition(!Hint.isChromiumBrowser(Bundle.main))
+        invalidateHints()
+        let web = cache.load(scope,preload:false)
+        precondition(web != warm && cache.load(scope,preload:false) == web)
+        web.cancel()
         let other = HintScope(pid:getpid(),screen:screen.frame.offsetBy(dx:100,dy:0),window:element)
         let moved = cache.load(other,preload:true)
         precondition(moved != warm)
