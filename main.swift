@@ -642,6 +642,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             precondition(!Hint.webControl(role))
         }
         precondition(Hint.webControl("AXRow",subrole:"AXOutlineRow"))
+        let start = ContinuousClock.now
+        var retry = Hint.WebRetry(start:start)
+        precondition(retry.due == start + .milliseconds(2))
+        precondition(retry.retryAfterMiss() && retry.due == start + .milliseconds(10))
+        precondition(!retry.retryAfterMiss())
         let row = Hint(element:element,frame:CGRect(x:20,y:30,width:200,height:30),title:"file",webRole:"AXRow")
         let link = Hint(element:element,frame:CGRect(x:40,y:32,width:40,height:20),title:"file",webRole:"AXLink")
         precondition(Hint.unique([row]).count == 1)

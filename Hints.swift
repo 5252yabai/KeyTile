@@ -75,11 +75,29 @@ struct Hint {
         return false
     }
 
+    struct WebRetry {
+        static let delay = 10_000
+        let final: ContinuousClock.Instant
+        var due: ContinuousClock.Instant
+
+        init(start: ContinuousClock.Instant) {
+            due = start + .milliseconds(2)
+            final = start + .microseconds(Self.delay)
+        }
+
+        // Only a successful early probe can skip the original 10 ms check.
+        mutating func retryAfterMiss() -> Bool {
+            guard due < final else { return false }
+            due = final
+            return true
+        }
+    }
+
     private func reachable(at point: CGPoint, using system: AXUIElement) -> Bool {
         if hitTest(at:point,using:system) { return true }
         guard webRole != nil else { return false }
         // Chromium may initially return the content behind a sticky header.
-        usleep(10000)
+        usleep(useconds_t(WebRetry.delay))
         return hitTest(at:point,using:system)
     }
 
@@ -108,6 +126,23 @@ struct Hint {
         return related(app,kAXFocusedWindowAttribute)
     }
 
+    private static let treeKeys = [kAXRoleAttribute,kAXChildrenAttribute] as CFArray
+
+    private static func node(_ element: AXUIElement) -> (String,[AXUIElement]) {
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element,treeKeys,[],&values) == .success,
+              let fields = values as? [AnyObject], fields.count == 2, let role = fields[0] as? String else {
+            return (attribute(element,kAXRoleAttribute) as? String ?? "",
+                    attribute(element,kAXChildrenAttribute) as? [AXUIElement] ?? [])
+        }
+        let children = fields[1] as? [AXUIElement] ?? []
+        if children.count > 20, [kAXListRole,kAXTableRole,kAXOutlineRole,kAXScrollAreaRole].contains(role),
+           let visible = attribute(element,kAXVisibleChildrenAttribute) as? [AXUIElement], !visible.isEmpty {
+            return (role,visible)
+        }
+        return (role,children)
+    }
+
     static func scan(_ scope: HintScope) async -> [Hint] {
         let window = scope.window, screen = scope.screen
         let system = AXUIElementCreateSystemWide()
@@ -117,14 +152,37 @@ struct Hint {
         var stack = [(window,false)]
         var webAreas = [AXUIElement]()
         var found = [Hint]()
-        let start = ProcessInfo.processInfo.systemUptime
-        while !Task.isCancelled, ProcessInfo.processInfo.systemUptime - start < 1.2 {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .milliseconds(1200)
+        // Keep probing the same point until resolved. Traverse the tree between probes.
+        var retry: WebRetry?
+        var queue = [(hint: Hint, point: CGPoint)]()
+        var next = 0
+        while !Task.isCancelled, clock.now < deadline {
+            if next < queue.count, retry.map({ clock.now >= $0.due }) ?? true {
+                let (hint,point) = queue[next]
+                if hint.hitTest(at:point,using:system) {
+                    found.append(hint)
+                } else if hint.webRole != nil {
+                    if retry == nil {
+                        retry = WebRetry(start:clock.now)
+                        continue
+                    }
+                    if retry?.retryAfterMiss() == true { continue }
+                }
+                retry = nil
+                next += 1
+                continue
+            }
             // Inspect the window controls before a long document consumes the scan budget.
             if stack.isEmpty, let area = webAreas.popLast() { stack.append((area,true)) }
-            guard let (e,inWeb) = stack.popLast() else { break }
-            let role = attribute(e,kAXRoleAttribute) as? String ?? ""
+            guard let (e,inWeb) = stack.popLast() else {
+                guard let retry else { break }
+                try? await clock.sleep(until:min(retry.due,deadline))
+                continue
+            }
+            let (role,children) = node(e)
             if inWeb && role == kAXStaticTextRole { continue }
-            let children = attribute(e,kAXChildrenAttribute) as? [AXUIElement] ?? []
             if !inWeb && role == "AXWebArea" {
                 webAreas.append(contentsOf:children.reversed())
                 continue
@@ -156,7 +214,7 @@ struct Hint {
                 attribute(e,kAXSubroleAttribute) as? String == "AXTabButton"
             let hint = Hint(element:e,frame:frame.offsetBy(dx:-screen.minX,dy:-screen.minY),title:title,
                             webRole:semantic ? role : nil,isTab:tab)
-            if hint.reachable(at:point,using:system) { found.append(hint) }
+            queue.append((hint,point))
         }
         return unique(found)
     }
