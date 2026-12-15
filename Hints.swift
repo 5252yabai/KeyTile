@@ -8,6 +8,20 @@ struct Hint {
     var isTab = false
     var isPressGroup = false
     var tabBar: AXUIElement?
+    var webArea: AXUIElement?
+    var identifier: String?
+
+    struct Identity: Hashable {
+        let element: AXUIElement
+        let webArea: AXUIElement?
+        let identifier: String?
+        let role: String?
+        let title: String
+    }
+    var identity: Identity {
+        Identity(element:element,webArea:webArea,identifier:identifier,role:webRole,title:title)
+    }
+
     var usesPress: Bool { isTab || isPressGroup || tabBar != nil }
     private var retriesHit: Bool { webRole != nil || isPressGroup }
     var center: CGPoint { CGPoint(x:frame.midX,y:frame.midY) }
@@ -158,6 +172,10 @@ struct Hint {
         return reachable(at:point,using:system)
     }
 
+    static func document(_ window: AXUIElement) -> String? {
+        attribute(window,kAXDocumentAttribute) as? String
+    }
+
     static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app,0.12)
@@ -237,9 +255,9 @@ struct Hint {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.12)
         let attributes = [kAXEnabledAttribute,kAXPositionAttribute,kAXSizeAttribute,
-                          kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute] as CFArray
-        var stack = [(window,false)]
-        var webAreas = [AXUIElement]()
+                          kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute,kAXIdentifierAttribute] as CFArray
+        var stack: [(AXUIElement,AXUIElement?)] = [(window,nil)]
+        var webAreas = [(AXUIElement,AXUIElement)]()
         var found = [Hint]()
         var first = [Hint]()
         var threshold = alphabet.count + 1
@@ -277,24 +295,25 @@ struct Hint {
                 continue
             }
             // Inspect the window controls before a long document consumes the scan budget.
-            if stack.isEmpty, let area = webAreas.popLast() { stack.append((area,true)) }
-            guard let (e,inWeb) = stack.popLast() else {
+            if stack.isEmpty, let area = webAreas.popLast() { stack.append(area) }
+            guard let (e,webArea) = stack.popLast() else {
                 guard let retry else { break }
                 try? await clock.sleep(until:min(retry.due,deadline))
                 continue
             }
             let (role,children) = node(e)
+            let inWeb = webArea != nil
             if inWeb && role == kAXStaticTextRole { continue }
             if !inWeb && role == "AXWebArea" {
-                webAreas.append(contentsOf:children.reversed())
+                for child in children.reversed() { webAreas.append((child,e)) }
                 continue
             }
-            for child in children.reversed() { stack.append((child,inWeb)) }
+            for child in children.reversed() { stack.append((child,webArea)) }
             let semantic = inWeb && webControl(e,role:role)
             guard isCandidate(role:role,semantic:semantic,press:supportsPress(e)) else { continue }
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(e,attributes,[],&values) == .success,
-                  let fields = values as? [AnyObject], fields.count == 6, fields[0] as? Bool == true,
+                  let fields = values as? [AnyObject], fields.count == 7, fields[0] as? Bool == true,
                   CFGetTypeID(fields[1]) == AXValueGetTypeID(), CFGetTypeID(fields[2]) == AXValueGetTypeID() else { continue }
             var origin = CGPoint.zero, size = CGSize.zero
             guard AXValueGetValue(fields[1] as! AXValue,.cgPoint,&origin),
@@ -310,12 +329,13 @@ struct Hint {
             if inWeb && (frame.height < 2 || frame.width < 2) { continue }
             let point = CGPoint(x:frame.midX,y:frame.midY)
             guard screen.contains(point) else { continue }
-            let title = fields.dropFirst(3).compactMap { $0 as? String }.joined(separator:" ")
+            let title = fields[3...5].compactMap { $0 as? String }.joined(separator:" ")
             let tab = !inWeb && role == kAXRadioButtonRole &&
                 attribute(e,kAXSubroleAttribute) as? String == "AXTabButton"
             let hint = Hint(element:e,frame:frame.offsetBy(dx:-screen.minX,dy:-screen.minY),title:title,
                             webRole:semantic ? role : nil,isTab:tab,isPressGroup:role == kAXGroupRole,
-                            tabBar:!inWeb && role == kAXButtonRole ? tabBarContainer(e) : nil)
+                            tabBar:!inWeb && role == kAXButtonRole ? tabBarContainer(e) : nil,
+                            webArea:webArea,identifier:fields[6] as? String)
             queue.append((hint,point))
         }
         return unique(found,keeping:first)

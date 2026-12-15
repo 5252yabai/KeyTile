@@ -61,7 +61,10 @@ final class Canvas: NSView {
     var snapshot: NSImage? { didSet { needsDisplay = true } }
     var notice = "" { didSet { needsDisplay = true } }
     let search = NSTextField()
-    var hints = [Hint]() { didSet { needsDisplay = true } }
+    private var labels = HintLabels()
+    private var displayedScope: HintScope?
+    private var assigned = [String]()
+    var hints = [Hint]() { didSet { displayedScope = nil; assigned = []; needsDisplay = true } }
     var hintMode = false { didSet { needsDisplay = true } }
     var query = "" { didSet { needsDisplay = true } }
     var prefix = "" { didSet { needsDisplay = true } }
@@ -75,32 +78,53 @@ final class Canvas: NSView {
         return hints.filter { grid.rect.contains($0.center) && distance($0) <= 12 }
             .min { distance($0) < distance($1) }
     }
-    var matches: [Hint] {
-        Array(hints.lazy.filter { self.grid.rect.contains($0.center) && $0.matches(self.query) }.prefix(Hint.limit))
-    }
-    var choices: [(String,Hint)] {
-        let items = matches
-        return items.enumerated().compactMap { index, hint in
-            let code = Hint.code(index,total:items.count)
-            return code.hasPrefix(prefix) ? (code,hint) : nil
+    // Only full-window selection owns persistent labels. Search and grid subsets
+    // get their own short codes without overwriting the unfiltered assignments.
+    func present(_ candidates: [Hint], in scope: HintScope, preview: Bool = false) {
+        if displayedScope != scope { prefix = "" }
+        let pending = prefix.isEmpty ? [] : choices
+        var seen = Set<Hint.Identity>()
+        let items = candidates.filter { seen.insert($0.identity).inserted }
+        // Don't turn a pending second keystroke into a one-key click.
+        let twoKeys = items.count > Hint.alphabet.count || assigned.first?.count == 2
+        guard let keys = labels.assign(items,in:scope,preview:preview,twoKeys:twoKeys) else { return }
+        hints = items
+        displayedScope = scope
+        assigned = keys
+        if !pending.isEmpty {
+            let current = Dictionary(uniqueKeysWithValues:choices.map { ($0.0,$0.1.identity) })
+            if pending.contains(where:{ current[$0.0] != $0.1.identity }) { prefix = "" }
         }
     }
 
+    private var labeled: [(String,Hint)] {
+        if grid.history.isEmpty, query.isEmpty, !assigned.isEmpty {
+            return Array(zip(assigned,hints))
+        }
+        let items = Array(hints.lazy.filter { self.grid.rect.contains($0.center) && $0.matches(self.query) }.prefix(Hint.limit))
+        return items.enumerated().map { (Hint.code($0.offset,total:items.count),$0.element) }
+    }
+
+    var choices: [(String,Hint)] {
+        labeled.filter { $0.0.hasPrefix(prefix) }
+    }
+
     func drawHints() {
-        let items = matches
+        let entries = labeled
+        let items = entries.map { $0.1 }
         let help = preparingWeb ? "웹 접근성 준비 중…    Esc 취소" :
             loading && hints.isEmpty ? "클릭 대상 찾는 중…" :
             !search.isHidden ? "검색 결과  \(items.count)    ↵ 선택    Esc 취소" :
             "\(hover ? "이동" : "클릭")  \(choices.count)    / 검색    ⇧ 우클릭    Space 전환    Esc 닫기"
         let layout = HintLayout(items,bounds:bounds,guideSize:CGSize(width:300,height:26),
-                                search:search.isHidden ? .null : search.frame)
+                                search:search.isHidden ? .null : search.frame,twoKeys:entries.first?.0.count == 2)
         let ink = hover ? NSColor(srgbRed:0.48,green:0.22,blue:0.02,alpha:1)
                         : NSColor(srgbRed:0.19,green:0.20,blue:0.52,alpha:1)
         let paper = hover ? NSColor(srgbRed:1,green:0.94,blue:0.78,alpha:0.72)
                           : NSColor(srgbRed:0.94,green:0.95,blue:1,alpha:0.72)
         let font = NSFont.monospacedSystemFont(ofSize:11,weight:.bold)
         for (i,rect) in layout.badges.enumerated() {
-            let code = Hint.code(i,total:items.count)
+            let code = entries[i].0
             guard code.hasPrefix(prefix) else { continue }
             let path = NSBezierPath(roundedRect:rect,xRadius:4,yRadius:4)
             paper.setFill()
@@ -403,7 +427,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                     guard let self, self.hintScope == scope, self.canvas.loading, self.canvas.hintMode,
                           self.canvas.grid.history.isEmpty, self.search.isHidden,
                           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
-                    self.canvas.hints = batch
+                    self.canvas.present(batch,in:scope,preview:true)
                 }
                 result = await withTaskCancellationHandler(operation:{ await work.value },onCancel:{ work.cancel() })
                 guard !Task.isCancelled else { return }
@@ -413,7 +437,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 return
             }
             canvas.loading = false
-            canvas.hints = result
+            if let scope, hints {
+                canvas.present(result,in:scope)
+            } else {
+                canvas.hints = result
+            }
             if canvas.hintMode && canvas.choices.isEmpty && canvas.query.isEmpty {
                 fallback("인식된 대상 없음 · 격자 선택")
             }
@@ -565,7 +593,8 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     }
     func isCurrent(_ hint: Hint, at point: CGPoint) -> Bool {
         guard let scope = hintScope, NSWorkspace.shared.frontmostApplication?.processIdentifier == scope.pid,
-              let window = Hint.focusedWindow(scope.pid), CFEqual(window,scope.window) else { return false }
+              let window = Hint.focusedWindow(scope.pid), CFEqual(window,scope.window),
+              Hint.document(window) == scope.document else { return false }
         return hint.stillValid(at:point)
     }
     func finish(_ screen: NSScreen, moveOnly: Bool = false, right: Bool = false, double: Bool = false, hint: Hint? = nil) {
@@ -743,23 +772,34 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         precondition(zip(strip,badges).allSatisfy { $0.frame.intersects($1) && abs($0.center.x-$1.midX) <= 0.5 })
         precondition(layoutBadges(many).count == many.count)
         print("Sidebar and dense hint layout OK")
+        checkHintLabels()
         let first = Array(many.prefix(Hint.alphabet.count+1))
+        let beforeRemoval = checkedPoint
+        canvas.present(first,in:other,preview:true)
+        press(1)
+        precondition(canvas.prefix == "S")
+        canvas.present(Array(first.dropLast()),in:other)
+        precondition(canvas.prefix.isEmpty)
+        press(0)
+        precondition(panel.isVisible && checkedPoint == beforeRemoval && canvas.prefix == "A")
+        press(53)
+        show(screen,hints:true)
         canvas.loading = true
-        canvas.hints = first
+        canvas.present(first,in:scope,preview:true)
         press(0); press(1)
         precondition(!panel.isVisible && checkedPoint == first[1].center && !canvas.loading)
         show(screen,hints:true)
         canvas.loading = true
-        canvas.hints = first
+        canvas.present(first,in:scope,preview:true)
         precondition(canvas.choices[0].0 == "AA")
         press(0)
         let above = sampleHint(300,70,"Later")
-        canvas.hints = Hint.unique([above] + many,keeping:first)
+        canvas.present(Hint.unique([above] + many,keeping:first),in:scope)
         canvas.loading = false
         precondition(canvas.hints.count == many.count+1 && canvas.hints[first.count].title == "Later")
         precondition(canvas.choices[1].1.title == many[1].title)
         precondition(layoutBadges(canvas.hints)[first.count].midY < 100)
-        canvas.hints = many
+        canvas.present(many,in:scope)
         precondition(canvas.prefix == "A" && canvas.choices.count == Hint.alphabet.count)
         precondition(canvas.choices[1].0 == "AS" && canvas.choices.allSatisfy { $0.0.hasPrefix("A") })
         press(51)

@@ -4,14 +4,15 @@ struct HintScope: Equatable {
     let pid: pid_t
     let screen: CGRect
     let window: AXUIElement
+    var document: String? = nil
 
     static func current(pid: pid_t, screen: CGRect) async -> HintScope? {
         guard let window = Hint.focusedWindow(pid) else { return nil }
-        return HintScope(pid:pid,screen:screen,window:window)
+        return HintScope(pid:pid,screen:screen,window:window,document:Hint.document(window))
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.pid == rhs.pid && lhs.screen == rhs.screen && CFEqual(lhs.window,rhs.window)
+        lhs.pid == rhs.pid && lhs.screen == rhs.screen && lhs.document == rhs.document && CFEqual(lhs.window,rhs.window)
     }
 }
 

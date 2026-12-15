@@ -4,7 +4,7 @@ struct HintLayout {
     let badges: [CGRect]
     let guide: CGRect
 
-    init(_ hints: [Hint], bounds: CGRect, guideSize: CGSize, search: CGRect) {
+    init(_ hints: [Hint], bounds: CGRect, guideSize: CGSize, search: CGRect, twoKeys: Bool = false) {
         // Code order stays fixed when more controls arrive above the first batch.
         let order = hints.indices.sorted { hints[$0].frame.midY < hints[$1].frame.midY }
         let frames = order.map { hints[$0].frame }
@@ -16,7 +16,7 @@ struct HintLayout {
         guide = bar
         var taken = [bar,search]
         var boxes = Array(repeating:CGRect.zero,count:hints.count)
-        let width: CGFloat = hints.count > Hint.alphabet.count ? 20 : 17
+        let width: CGFloat = twoKeys || hints.count > Hint.alphabet.count ? 20 : 17
         func box(_ x: CGFloat, _ y: CGFloat) -> CGRect {
             CGRect(x:min(max(x-width/2,safe.minX),safe.maxX-width).rounded(),
                    y:min(max(y-8,safe.minY),safe.maxY-16).rounded(),width:width,height:16)
