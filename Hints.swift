@@ -2,7 +2,7 @@ import AppKit
 
 struct Hint {
     let element: AXUIElement
-    let frame: CGRect
+    var frame: CGRect
     let title: String
     var webRole: String? = nil
     var isTab = false
@@ -10,6 +10,7 @@ struct Hint {
     var tabBar: AXUIElement?
     var webArea: AXUIElement?
     var identifier: String?
+    var proof: ZoomProof?
 
     struct Identity: Hashable {
         let element: AXUIElement
@@ -22,7 +23,14 @@ struct Hint {
         Identity(element:element,webArea:webArea,identifier:identifier,role:webRole,title:title)
     }
 
-    var usesPress: Bool { isTab || isPressGroup || tabBar != nil }
+    var usesPress: Bool { isTab || isPressGroup || tabBar != nil || proof?.icon == true }
+    var isIconCandidate: Bool {
+        guard !title.isEmpty else { return false }
+        switch webRole {
+        case "AXLink", "AXButton", "AXPopUpButton", "AXMenuButton": return true
+        default: return false
+        }
+    }
     private var retriesHit: Bool { webRole != nil || isPressGroup }
     var center: CGPoint { CGPoint(x:frame.midX,y:frame.midY) }
 
@@ -50,7 +58,7 @@ struct Hint {
         return (v as! AXUIElement)
     }
 
-    private static func supportsPress(_ e: AXUIElement) -> Bool {
+    static func supportsPress(_ e: AXUIElement) -> Bool {
         var names: CFArray?
         return AXUIElementCopyActionNames(e,&names) == .success &&
             (names as? [String])?.contains(kAXPressAction) == true
@@ -152,6 +160,49 @@ struct Hint {
         return hitTest(at:point,using:system) == .match
     }
 
+    func ownsText(_ text: AXUIElement) -> Bool {
+        var node = text
+        for _ in 0..<10 {
+            guard let parent = Self.related(node,kAXParentAttribute) else { return false }
+            if CFEqual(parent,element) { return true }
+            guard let role = Self.attribute(parent,kAXRoleAttribute) as? String,
+                  role != "AXWebArea", !Self.webControl(parent,role:role), !Self.supportsPress(parent) else { return false }
+            node = parent
+        }
+        return false
+    }
+
+    static func webArea(at point: CGPoint, pid: pid_t) async -> AXUIElement? {
+        guard let url = NSRunningApplication(processIdentifier:pid)?.bundleURL,
+              let browser = Bundle(url:url), isChromiumBrowser(browser),
+              let window = focusedWindow(pid) else { return nil }
+        var stack = [window]
+        for _ in 0..<160 {
+            guard !Task.isCancelled, let element = stack.popLast() else { break }
+            let (role,children) = node(element)
+            if role == "AXWebArea" {
+                if let parent = related(element,kAXParentAttribute), bounds(parent)?.contains(point) == true {
+                    return element
+                }
+                continue
+            }
+            stack.append(contentsOf:children)
+        }
+        return nil
+    }
+
+    private static func zoomPage(_ area: AXUIElement, pinched: Bool = false) -> ZoomPage? {
+        guard let parent = related(area,kAXParentAttribute),
+              attribute(parent,kAXRoleAttribute) as? String == kAXScrollAreaRole,
+              let viewport = bounds(parent), let content = bounds(area),
+              let page = ZoomPage(content:content,viewport:viewport,pinched:pinched) else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(area,&pid) == .success,
+              let url = NSRunningApplication(processIdentifier:pid)?.bundleURL,
+              let browser = Bundle(url:url), isChromiumBrowser(browser) else { return nil }
+        return page
+    }
+
     func stillValid(at point: CGPoint) -> Bool {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.1)
@@ -160,6 +211,23 @@ struct Hint {
             guard Self.attribute(element,kAXRoleAttribute) as? String == webRole,
                   Self.webControl(element,role:webRole) else { return false }
         } else if !Self.supportsPress(element) { return false }
+        // An uncorrected hint can also become stale if the page was pinched after opening.
+        let page = webArea.flatMap { Self.zoomPage($0,pinched:proof != nil) }
+        if let proof {
+            guard let page,
+                  page.content == proof.content, page.viewport == proof.viewport,
+                  Self.bounds(element) == proof.original, proof.target.contains(point) else { return false }
+            let currentName = [kAXTitleAttribute,kAXDescriptionAttribute]
+                .compactMap { Self.attribute(element,$0) as? String }.first(where:{ !$0.isEmpty }) ?? ""
+            // During pinch the renderer hit test ignores pan too. Only use it for window ownership.
+            var hit: AXUIElement?
+            guard currentName == title, !proof.icon || Self.supportsPress(element),
+                  AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit) == .success,
+                  let hit, let window = Self.related(hit,kAXWindowAttribute),
+                  let owner = Self.related(element,kAXWindowAttribute) else { return false }
+            return CFEqual(window,owner)
+        }
+        guard page == nil else { return false }
         if usesPress {
             if isTab, Self.attribute(element,kAXSubroleAttribute) as? String != "AXTabButton" { return false }
             if isPressGroup, Self.attribute(element,kAXRoleAttribute) as? String != kAXGroupRole { return false }
@@ -250,7 +318,8 @@ struct Hint {
         }
     }
 
-    static func scan(_ scope: HintScope, preview: @MainActor ([Hint]) -> Void) async -> [Hint] {
+    static func scan(_ scope: HintScope, pinched: Set<CFHashCode> = [], preview: @MainActor ([Hint]) -> Void) async -> HintScan {
+        var zoomed = [AXUIElement:ZoomPage]()
         let window = scope.window, screen = scope.screen
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.12)
@@ -303,8 +372,15 @@ struct Hint {
             }
             let (role,children) = node(e)
             let inWeb = webArea != nil
-            if inWeb && role == kAXStaticTextRole { continue }
+            if let webArea, role == kAXStaticTextRole {
+                if zoomed[webArea] != nil, let frame = bounds(e), frame.height >= 8,
+                   let text = attribute(e,kAXValueAttribute) as? String {
+                    zoomed[webArea]?.addText(text,frame,element:e)
+                }
+                continue
+            }
             if !inWeb && role == "AXWebArea" {
+                zoomed[e] = zoomPage(e,pinched:pinched.contains(CFHash(e)))
                 for child in children.reversed() { webAreas.append((child,e)) }
                 continue
             }
@@ -328,6 +404,16 @@ struct Hint {
             }
             if inWeb && (frame.height < 2 || frame.width < 2) { continue }
             let point = CGPoint(x:frame.midX,y:frame.midY)
+            // A pinch scales AX frames, but the visual viewport can pan independently.
+            if let webArea, zoomed[webArea] != nil {
+                guard semantic || role == kAXGroupRole, role != "AXRow", frame.height >= 8, frame.width >= 8 else { continue }
+                let name = fields[3...4].compactMap { $0 as? String }.first(where:{ !$0.isEmpty }) ?? ""
+                let hint = Hint(element:e,frame:frame,title:name,webRole:semantic ? role : nil,
+                                isPressGroup:role == kAXGroupRole,webArea:webArea,identifier:fields[6] as? String)
+                zoomed[webArea]?.controls.append(hint)
+                if role == kAXButtonRole { zoomed[webArea]?.addText(name,frame) }
+                continue
+            }
             guard screen.contains(point) else { continue }
             let title = fields[3...5].compactMap { $0 as? String }.joined(separator:" ")
             let tab = !inWeb && role == kAXRadioButtonRole &&
@@ -338,7 +424,7 @@ struct Hint {
                             webArea:webArea,identifier:fields[6] as? String)
             queue.append((hint,point))
         }
-        return unique(found,keeping:first)
+        return HintScan(hints:unique(found,keeping:first),pages:zoomed)
     }
 
     private var positionKey: [Int] { [Int(center.x),Int(center.y)] }

@@ -112,7 +112,7 @@ final class Canvas: NSView {
     func drawHints() {
         let entries = labeled
         let items = entries.map { $0.1 }
-        let help = preparingWeb ? "웹 접근성 준비 중…    Esc 취소" :
+        let help = !notice.isEmpty ? notice : preparingWeb ? "웹 접근성 준비 중…    Esc 취소" :
             loading && hints.isEmpty ? "클릭 대상 찾는 중…" :
             !search.isHidden ? "검색 결과  \(items.count)    ↵ 선택    Esc 취소" :
             "\(hover ? "이동" : "클릭")  \(choices.count)    / 검색    ⇧ 우클릭    Space 전환    Esc 닫기"
@@ -289,7 +289,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(applicationSwitched(_:)),
             name:NSWorkspace.didActivateApplicationNotification,object:nil)
-        NSEvent.addGlobalMonitorForEvents(matching:[.flagsChanged,.scrollWheel,.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] event in
+        NSEvent.addGlobalMonitorForEvents(matching:[.flagsChanged,.scrollWheel,.magnify,.smartMagnify,.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] event in
             guard let self else { return }
             if event.type == .flagsChanged {
                 if event.modifierFlags.intersection([.command,.control,.option,.shift]) == [.control,.command] {
@@ -297,6 +297,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 }
             } else {
                 self.invalidateHints()
+                if event.type == .smartMagnify || event.type == .magnify,
+                   let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                   let point = CGEvent(source:nil)?.location {
+                    self.cache.magnified(at:point,pid:pid)
+                }
             }
         }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -429,8 +434,44 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                           NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
                     self.canvas.present(batch,in:scope,preview:true)
                 }
-                result = await withTaskCancellationHandler(operation:{ await work.value },onCancel:{ work.cancel() })
+                let scanned = await withTaskCancellationHandler(operation:{ await work.value },onCancel:{ work.cancel() })
                 guard !Task.isCancelled else { return }
+                result = scanned.hints
+                if hints, !scanned.pages.isEmpty {
+                    if #available(macOS 14, *), CGPreflightScreenCaptureAccess() {
+                        canvas.notice = "확대된 본문 확인 중…    Esc 취소"
+                        var normal = [AXUIElement]()
+                        for (area,page) in scanned.pages {
+                            let resolution = await page.resolve(scope)
+                            guard !Task.isCancelled else { return }
+                            switch resolution {
+                            case .normal:
+                                cache.resetZoom(area)
+                                normal.append(area)
+                            case .verified(let verified):
+                                cache.remember(area)
+                                result += verified
+                            case .unknown:
+                                break
+                            }
+                        }
+                        if !normal.isEmpty {
+                            let fresh = await Hint.scan(scope) { _ in }
+                            guard !Task.isCancelled else { return }
+                            result += fresh.hints.filter { hint in
+                                hint.webArea.map(normal.contains) == true
+                            }
+                        }
+                        canvas.notice = result.count == scanned.hints.count ? "확대 위치 확인 불가 · 격자 ⌃⌘G" : ""
+                    } else {
+                        if #available(macOS 14, *) {
+                            canvas.notice = "확대된 본문은 KeyTile 화면 기록 허용 필요"
+                            _ = CGRequestScreenCaptureAccess()
+                        } else {
+                            canvas.notice = "확대된 본문은 macOS 14 이상에서 지원합니다"
+                        }
+                    }
+                }
             }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                 panel.orderOut(nil)
@@ -443,7 +484,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 canvas.hints = result
             }
             if canvas.hintMode && canvas.choices.isEmpty && canvas.query.isEmpty {
-                fallback("인식된 대상 없음 · 격자 선택")
+                fallback(canvas.notice.isEmpty ? "인식된 대상 없음 · 격자 선택" : canvas.notice)
             }
         }
     }
@@ -487,6 +528,14 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     }
     func hintKey(_ event: NSEvent, screen: NSScreen) {
         switch event.keyCode {
+        case 29,82: // 0 or keypad 0. Recheck the current page if the pinch was missed.
+            let areas = Set(canvas.hints.compactMap(\.webArea))
+            guard areas.count == 1, let area = areas.first, let scope = hintScope,
+                  let url = NSRunningApplication(processIdentifier:scope.pid)?.bundleURL,
+                  let browser = Bundle(url:url), Hint.isChromiumBrowser(browser) else { return }
+            invalidateHints()
+            cache.remember(area)
+            show(screen,hints:true)
         case 51:
             if !canvas.prefix.isEmpty { canvas.prefix = "" }
             else if !canvas.query.isEmpty || canvas.hover { resetSearch() }
@@ -602,7 +651,18 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         invalidateHints()
         scan?.cancel()
         canvas.loading = false
-        if let hint, !checking, !isCurrent(hint,at:point) {
+        if let proof = hint?.proof, let scope = hintScope, !checking {
+            scan = Task { @MainActor in
+                let unchanged = await proof.unchanged(scope)
+                guard !Task.isCancelled else { return }
+                self.perform(point,hint:hint,moveOnly:moveOnly,right:right,double:double,unchanged:unchanged)
+            }
+            return
+        }
+        perform(point,hint:hint,moveOnly:moveOnly,right:right,double:double,unchanged:hint?.proof == nil)
+    }
+    private func perform(_ point: CGPoint, hint: Hint?, moveOnly: Bool, right: Bool, double: Bool, unchanged: Bool) {
+        if let hint, !checking, (!unchanged || !isCurrent(hint,at:point)) {
             canvas.hints = []
             fallback("대상이 변경되어 중단했습니다 · \(hintShortcut) 다시 탐색")
             return
@@ -773,6 +833,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         precondition(layoutBadges(many).count == many.count)
         print("Sidebar and dense hint layout OK")
         checkHintLabels()
+        checkZoomPage()
         let first = Array(many.prefix(Hint.alphabet.count+1))
         let beforeRemoval = checkedPoint
         canvas.present(first,in:other,preview:true)
