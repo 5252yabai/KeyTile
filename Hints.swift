@@ -102,12 +102,16 @@ struct Hint {
         return reachable(at:point,using:system)
     }
 
-    static func scan(pid: pid_t, screen: CGRect) async -> [Hint] {
+    static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
-        let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(app,0.12)
+        return related(app,kAXFocusedWindowAttribute)
+    }
+
+    static func scan(_ scope: HintScope) async -> [Hint] {
+        let window = scope.window, screen = scope.screen
+        let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.12)
-        guard let window = related(app,kAXFocusedWindowAttribute) else { return [] }
         let attributes = [kAXEnabledAttribute,kAXPositionAttribute,kAXSizeAttribute,
                           kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute] as CFArray
         var stack = [(window,false)]

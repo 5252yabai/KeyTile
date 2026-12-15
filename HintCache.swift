@@ -1,0 +1,77 @@
+import AppKit
+
+struct HintScope: Equatable {
+    let pid: pid_t
+    let screen: CGRect
+    let window: AXUIElement
+
+    static func current(pid: pid_t, screen: CGRect) async -> HintScope? {
+        guard let window = Hint.focusedWindow(pid) else { return nil }
+        return HintScope(pid:pid,screen:screen,window:window)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.pid == rhs.pid && lhs.screen == rhs.screen && CFEqual(lhs.window,rhs.window)
+    }
+}
+
+@MainActor
+final class HintCache {
+    private var entry: (scope: HintScope, task: Task<[Hint],Never>)?
+    private var expiry: Task<Void,Never>?
+    private var observer: AXObserver?
+
+    // Invalidation drops reuse, but must not cancel a scan already serving a panel.
+    private var requested = false
+
+    func invalidate() {
+        expiry?.cancel()
+        expiry = nil
+        if !requested { entry?.task.cancel() }
+        entry = nil
+        if let observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(observer),.commonModes)
+            self.observer = nil
+        }
+    }
+
+    func load(_ scope: HintScope, preload: Bool) -> Task<[Hint],Never> {
+        if let entry, entry.scope == scope, !entry.task.isCancelled {
+            if !preload { requested = true }
+            return entry.task
+        }
+        invalidate()
+        watch(scope.pid)
+        requested = !preload
+        let task = Task(priority:.userInitiated) { await Hint.scan(scope) }
+        entry = (scope,task)
+        expiry = Task { [weak self] in
+            let hints = await task.value
+            guard !Task.isCancelled else { return }
+            if !hints.isEmpty {
+                try? await Task.sleep(nanoseconds:1_500_000_000)
+            }
+            if !Task.isCancelled { self?.invalidate() }
+        }
+        return task
+    }
+
+    private func watch(_ pid: pid_t) {
+        guard pid != getpid() else { return }
+        var newObserver: AXObserver?
+        guard AXObserverCreate(pid,{ _,_,_,context in
+            guard let context else { return }
+            let cache = Unmanaged<HintCache>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { cache.invalidate() }
+        },&newObserver) == .success, let newObserver else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app,0.12)
+        for name in [kAXFocusedWindowChangedNotification,kAXFocusedUIElementChangedNotification,
+                     kAXWindowMovedNotification,kAXWindowResizedNotification,kAXLayoutChangedNotification,
+                     kAXSelectedChildrenChangedNotification,kAXValueChangedNotification] {
+            AXObserverAddNotification(newObserver,app,name as CFString,Unmanaged.passUnretained(self).toOpaque())
+        }
+        CFRunLoopAddSource(CFRunLoopGetMain(),AXObserverGetRunLoopSource(newObserver),.commonModes)
+        observer = newObserver
+    }
+}

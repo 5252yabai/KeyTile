@@ -217,7 +217,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     CGPoint(x:screen.frame.minX+p.x, y:NSScreen.screens[0].frame.maxY-screen.frame.maxY+p.y)
 }
 
-final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+@MainActor final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
     let panel = Overlay(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let canvas = Canvas()
@@ -227,7 +227,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     var shortcut = "⌃⌘G"
     var hintShortcut = "⌃⌘B"
     var search: NSTextField { canvas.search }
+    let cache = HintCache()
+    var preload: Task<Void,Never>?
     var scan: Task<Void,Never>?
+    var hintScope: HintScope?
     var columns = UserDefaults.standard.integer(forKey:"columns")
     var capture: Task<Void,Never>?
     var checkedPoint: CGPoint?
@@ -256,6 +259,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             print("Accessibility=\(AXIsProcessTrusted()) PostEvent=\(CGPreflightPostEventAccess()) ScreenCapture=\(CGPreflightScreenCaptureAccess())")
             NSApp.terminate(nil)
             return
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(applicationSwitched(_:)),
+            name:NSWorkspace.didActivateApplicationNotification,object:nil)
+        NSEvent.addGlobalMonitorForEvents(matching:[.flagsChanged,.scrollWheel,.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] event in
+            guard let self else { return }
+            if event.type == .flagsChanged {
+                if event.modifierFlags.intersection([.command,.control,.option,.shift]) == [.control,.command] {
+                    self.prepareHints()
+                }
+            } else {
+                self.invalidateHints()
+            }
         }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let status = InstallEventHandler(GetApplicationEventTarget(), { _,event,context in
@@ -305,7 +320,26 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
-    func applicationDidChangeScreenParameters(_ notification: Notification) { panel.orderOut(nil) }
+    @objc func applicationSwitched(_ notification: Notification) { invalidateHints() }
+    func invalidateHints() {
+        preload?.cancel()
+        cache.invalidate()
+    }
+    func prepareHints() {
+        guard !panel.isVisible, AXIsProcessTrusted(), let screen = NSScreen.main,
+              let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return }
+        let frame = CGRect(origin:quartzPoint(.zero,screen:screen),size:screen.frame.size)
+        preload?.cancel()
+        preload = Task { @MainActor in
+            guard let scope = await HintScope.current(pid:pid,screen:frame),
+                  !Task.isCancelled, !panel.isVisible else { return }
+            _ = cache.load(scope,preload:true)
+        }
+    }
+    func applicationDidChangeScreenParameters(_ notification: Notification) {
+        invalidateHints()
+        panel.orderOut(nil)
+    }
     @objc func toggle() { toggleMode(hints:false) }
     @objc func toggleHints() { toggleMode(hints:true) }
     func toggleMode(hints: Bool) {
@@ -315,6 +349,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     func clearSelection() {
         scan?.cancel()
         scan = nil
+        hintScope = nil
         canvas.loading = false
         canvas.hints = []
         canvas.hintMode = false
@@ -337,8 +372,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
         let frame = CGRect(origin:quartzPoint(.zero,screen:screen),size:screen.frame.size)
         canvas.loading = true
         scan = Task { @MainActor in
-            let result = await Hint.scan(pid:pid,screen:frame)
+            let scope = await HintScope.current(pid:pid,screen:frame)
             guard !Task.isCancelled else { return }
+            var result = [Hint]()
+            if let scope {
+                let work = cache.load(scope,preload:false)
+                result = await withTaskCancellationHandler(operation:{ await work.value },onCancel:{ work.cancel() })
+                guard !Task.isCancelled else { return }
+                hintScope = scope
+            }
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+                panel.orderOut(nil)
+                return
+            }
             canvas.loading = false
             canvas.hints = result
             if canvas.hintMode && canvas.choices.isEmpty && canvas.query.isEmpty {
@@ -486,9 +532,15 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             if canvas.grid.select(code), event.modifierFlags.contains(.control) { finish(screen) }
         }
     }
+    func isCurrent(_ hint: Hint, at point: CGPoint) -> Bool {
+        guard let scope = hintScope, NSWorkspace.shared.frontmostApplication?.processIdentifier == scope.pid,
+              let window = Hint.focusedWindow(scope.pid), CFEqual(window,scope.window) else { return false }
+        return hint.stillValid(at:point)
+    }
     func finish(_ screen: NSScreen, moveOnly: Bool = false, right: Bool = false, double: Bool = false, hint: Hint? = nil) {
         let point = quartzPoint(hint?.center ?? canvas.grid.center,screen:screen)
-        if let hint, !checking, !hint.stillValid(at:point) {
+        invalidateHints()
+        if let hint, !checking, !isCurrent(hint,at:point) {
             canvas.hints = []
             fallback("대상이 변경되어 중단했습니다 · \(hintShortcut) 다시 탐색")
             return
@@ -601,6 +653,19 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
             precondition(labels.joined().allSatisfy { Hint.keys.values.contains($0) && $0 != "/" })
         }
         show(screen,hints:true)
+        let scope = HintScope(pid:getpid(),screen:screen.frame,window:element)
+        let warm = cache.load(scope,preload:true)
+        precondition(cache.load(scope,preload:false) == warm)
+        let other = HintScope(pid:getpid(),screen:screen.frame.offsetBy(dx:100,dy:0),window:element)
+        let moved = cache.load(other,preload:true)
+        precondition(moved != warm)
+        invalidateHints()
+        precondition(moved.isCancelled && cache.load(other,preload:true) != moved)
+        let cancelled = cache.load(scope,preload:false)
+        cancelled.cancel()
+        precondition(cache.load(scope,preload:true) != cancelled)
+        invalidateHints()
+        warm.cancel()
         let many = (0..<35).map { sampleHint(CGFloat($0*16+15),150,"Item \($0)") }
         let layoutBounds = CGRect(x:0,y:0,width:900,height:520)
         func layoutBadges(_ hints: [Hint]) -> [CGRect] {
@@ -683,6 +748,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
 }
 
 let app = NSApplication.shared
-let controller = Controller()
+let controller = MainActor.assumeIsolated { Controller() }
 app.delegate = controller
 app.run()
