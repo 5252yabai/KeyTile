@@ -669,11 +669,10 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             if canvas.grid.select(code), event.modifierFlags.contains(.control) { finish(screen) }
         }
     }
-    func isCurrent(_ hint: Hint, at point: CGPoint) -> Bool {
+    private func currentWindow() -> Bool {
         guard let scope = hintScope, NSWorkspace.shared.frontmostApplication?.processIdentifier == scope.pid,
-              let window = Hint.focusedWindow(scope.pid), CFEqual(window,scope.window),
-              Hint.document(window) == scope.document else { return false }
-        return hint.stillValid(at:point)
+              let window = Hint.focusedWindow(scope.pid), CFEqual(window,scope.window) else { return false }
+        return Hint.document(window) == scope.document
     }
     func finish(_ screen: NSScreen, moveOnly: Bool = false, right: Bool = false, double: Bool = false, hint: Hint? = nil) {
         let point = quartzPoint(hint?.center ?? canvas.grid.center,screen:screen)
@@ -691,23 +690,22 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         perform(point,hint:hint,moveOnly:moveOnly,right:right,double:double,unchanged:hint?.proof == nil)
     }
     private func perform(_ point: CGPoint, hint: Hint?, moveOnly: Bool, right: Bool, double: Bool, unchanged: Bool) {
-        if let hint, !checking, (!unchanged || !isCurrent(hint,at:point)) {
-            canvas.hints = []
-            fallback("대상이 변경되어 중단했습니다 · \(hintShortcut) 다시 탐색")
-            return
-        }
-        if let hint, hint.usesPress, !checking, !right, !double, !moveOnly {
-            // A native button can finish its press animation after the 100 ms hit-test
-            // timeout. Wait on this element only. Never repeat a possibly delivered press.
-            AXUIElementSetMessagingTimeout(hint.element,0.5)
-            defer { AXUIElementSetMessagingTimeout(hint.element,0) }
-            if AXUIElementPerformAction(hint.element,kAXPressAction as CFString) == .success {
-                panel.orderOut(nil)
-            } else {
+        if let hint, !checking {
+            switch hint.select(moveOnly:moveOnly,right:right,double:double,
+                               current:currentWindow,valid:{ unchanged && hint.stillValid(at:point) },press:Hint.press) {
+            case .invalid:
+                canvas.hints = []
+                fallback("대상이 변경되어 중단했습니다 · \(hintShortcut) 다시 탐색")
+                return
+            case .failed:
                 canvas.hints = []
                 fallback("대상을 선택할 수 없습니다 · \(hintShortcut) 다시 탐색")
+                return
+            case .pressed:
+                panel.orderOut(nil)
+                return
+            case .pointer: break
             }
-            return
         }
         panel.orderOut(nil)
         if checking { checkedPoint = point; return }

@@ -58,10 +58,14 @@ struct Hint {
         return (v as! AXUIElement)
     }
 
-    static func supportsPress(_ e: AXUIElement) -> Bool {
+    private static func pressAction(_ e: AXUIElement) -> Bool? {
         var names: CFArray?
-        return AXUIElementCopyActionNames(e,&names) == .success &&
-            (names as? [String])?.contains(kAXPressAction) == true
+        guard AXUIElementCopyActionNames(e,&names) == .success else { return nil }
+        return (names as? [String])?.contains(kAXPressAction)
+    }
+
+    static func supportsPress(_ e: AXUIElement) -> Bool {
+        pressAction(e) == true
     }
 
     // Chromium exposes these controls even when its action list omits AXPress.
@@ -106,24 +110,34 @@ struct Hint {
         if let tabBar, let hit, let parent = Self.related(hit,kAXParentAttribute), CFEqual(parent,tabBar),
            Self.attribute(hit,kAXRoleAttribute) as? String == kAXGroupRole, !Self.supportsPress(hit),
            let bar = Self.bounds(tabBar), Self.bounds(hit) == bar { return .match }
-        let tabWindow = isTab ? Self.related(element,kAXWindowAttribute) : nil
+        return classifyHit(hit,tabWindow:isTab ? Self.related(element,kAXWindowAttribute) : nil,
+                           role:{ Self.attribute($0,kAXRoleAttribute) as? String },
+                           parent:{ Self.related($0,kAXParentAttribute) },press:Self.pressAction)
+    }
+
+    func classifyHit(_ hit: AXUIElement?, tabWindow: AXUIElement? = nil,
+                     role: (AXUIElement) -> String?, parent: (AXUIElement) -> AXUIElement?,
+                     press: (AXUIElement) -> Bool?) -> Hit {
+        var hit = hit
         var onlyGroups = isTab
         for _ in 0..<10 {
             guard let node = hit else { return .miss }
             if CFEqual(node,element) { return .match }
-            if onlyGroups {
-                if let tabWindow, CFEqual(node,tabWindow) { return .match }
-                onlyGroups = Self.attribute(node,kAXRoleAttribute) as? String == kAXGroupRole
-            }
-            if retriesHit, let role = Self.attribute(node,kAXRoleAttribute) as? String,
-               Self.webControl(node,role:role) { return .miss }
-            if Self.supportsPress(node) {
-                // Slack wraps each channel in its own pressable child. Retrying the row cannot win.
-                if webRole == "AXRow" || isPressGroup, let parent = Self.related(node,kAXParentAttribute),
-                   CFEqual(parent,element) { return .child }
+            if onlyGroups, let tabWindow, CFEqual(node,tabWindow) { return .match }
+            let kind = onlyGroups || retriesHit ? role(node) : nil
+            onlyGroups = onlyGroups && kind == kAXGroupRole
+            if isPressGroup && (kind == nil || kind == kAXOutlineRole || kind == kAXRowRole) {
                 return .miss
             }
-            hit = Self.related(node,kAXParentAttribute)
+            if retriesHit, let kind, Self.webControl(node,role:kind) { return .miss }
+            let action = press(node)
+            if isPressGroup && action == nil { return .miss }
+            if action == true {
+                if webRole == "AXRow" || isPressGroup, let owner = parent(node),
+                   CFEqual(owner,element) { return .child }
+                return .miss
+            }
+            hit = parent(node)
         }
         return .miss
     }
@@ -138,6 +152,11 @@ struct Hint {
             final = start + .microseconds(Self.delay)
         }
 
+        init(groupStart: ContinuousClock.Instant) {
+            final = groupStart + .milliseconds(20)
+            due = final
+        }
+
         // Only a successful early probe can skip the original 10 ms check.
         mutating func retryAfterMiss() -> Bool {
             guard due < final else { return false }
@@ -146,16 +165,16 @@ struct Hint {
         }
     }
 
-    private func reachable(at point: CGPoint, using system: AXUIElement) -> Bool {
-        let hit = hitTest(at:point,using:system)
+    func reachable(probe: () -> Hit) -> Bool {
+        let hit = probe()
         guard hit == .miss, retriesHit else { return hit == .match }
         // Chromium may initially return the content behind a sticky header.
         usleep(useconds_t(WebRetry.delay))
-        let retry = hitTest(at:point,using:system)
+        let retry = probe()
         // Slack sometimes still reports AXOutline after 10 ms. Only wait again for a chosen group.
         guard retry == .miss, isPressGroup else { return retry == .match }
         usleep(20_000)
-        return hitTest(at:point,using:system) == .match
+        return probe() == .match
     }
 
     func ownsText(_ text: AXUIElement) -> Bool {
@@ -201,9 +220,23 @@ struct Hint {
         return page
     }
 
+    func matchesGroup(at point: CGPoint, bounds: CGRect?, enabled: Bool?, role: String?, press: Bool) -> Bool {
+        guard let bounds else { return false }
+        return enabled == true && role == kAXGroupRole && press &&
+            bounds.size == frame.size && bounds.midX == point.x && bounds.midY == point.y
+    }
+
     func stillValid(at point: CGPoint) -> Bool {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.1)
+        if isPressGroup && proof == nil {
+            // A group can move or become disabled while the hit test catches up.
+            guard reachable(probe:{ hitTest(at:point,using:system) }),
+                  webArea.flatMap({ Self.zoomPage($0,pinched:false) }) == nil else { return false }
+            return matchesGroup(at:point,bounds:Self.bounds(element),
+                                enabled:Self.attribute(element,kAXEnabledAttribute) as? Bool,
+                                role:Self.attribute(element,kAXRoleAttribute) as? String,press:Self.supportsPress(element))
+        }
         guard Self.attribute(element,kAXEnabledAttribute) as? Bool == true else { return false }
         if let webRole {
             guard Self.attribute(element,kAXRoleAttribute) as? String == webRole,
@@ -228,14 +261,29 @@ struct Hint {
         guard page == nil else { return false }
         if usesPress {
             if isTab, Self.attribute(element,kAXSubroleAttribute) as? String != "AXTabButton" { return false }
-            if isPressGroup, Self.attribute(element,kAXRoleAttribute) as? String != kAXGroupRole { return false }
             if let tabBar {
                 guard Self.attribute(element,kAXRoleAttribute) as? String == kAXButtonRole,
                       let current = Self.tabBarContainer(element), CFEqual(current,tabBar) else { return false }
             }
             guard Self.bounds(element)?.contains(point) == true else { return false }
         }
-        return reachable(at:point,using:system)
+        return reachable { hitTest(at:point,using:system) }
+    }
+
+    enum Selection { case invalid, pressed, failed, pointer }
+
+    func select(moveOnly: Bool, right: Bool, double: Bool, current: () -> Bool, valid: () -> Bool,
+                press: (AXUIElement) -> Bool) -> Selection {
+        guard current(), valid(), !isPressGroup || current() else { return .invalid }
+        guard usesPress && !moveOnly && !right && !double else { return .pointer }
+        return press(element) ? .pressed : .failed
+    }
+
+    static func press(_ element: AXUIElement) -> Bool {
+        // A press can finish after the hit-test timeout. Never repeat it on failure.
+        AXUIElementSetMessagingTimeout(element,0.5)
+        defer { AXUIElementSetMessagingTimeout(element,0) }
+        return AXUIElementPerformAction(element,kAXPressAction as CFString) == .success
     }
 
     static func document(_ window: AXUIElement) -> String? {
@@ -339,8 +387,8 @@ struct Hint {
                 tree.append(children,in:e)
                 return nil
             }
-            tree.append(children,in:webArea)
             let semantic = inWeb && webControl(e,role:role)
+            tree.append(children,in:webArea,row:semantic && role == "AXRow" ? e : nil)
             guard isCandidate(role:role,semantic:semantic,press:supportsPress(e)) else { return nil }
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(e,attributes,[],&values) == .success,

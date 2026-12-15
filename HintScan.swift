@@ -11,13 +11,15 @@ struct HintTree {
     private struct Group {
         var children: ArraySlice<AXUIElement>
         let area: AXUIElement?
+        let row: AXUIElement?
         var fromEnd = false
     }
     private var groups: ArraySlice<Group> = []
     private var visited = Set<AXUIElement>()
+    private(set) var row: AXUIElement?
 
-    mutating func append(_ children: [AXUIElement], in area: AXUIElement?) {
-        if !children.isEmpty { groups.append(Group(children:children[...],area:area)) }
+    mutating func append(_ children: [AXUIElement], in area: AXUIElement?, row: AXUIElement? = nil) {
+        if !children.isEmpty { groups.append(Group(children:children[...],area:area,row:row)) }
     }
 
     mutating func next() -> (AXUIElement,AXUIElement?)? {
@@ -27,7 +29,10 @@ struct HintTree {
                 group.fromEnd.toggle()
                 groups.append(group)
             }
-            if visited.insert(element).inserted { return (element,group.area) }
+            if visited.insert(element).inserted {
+                row = group.row
+                return (element,group.area)
+            }
         }
         return nil
     }
@@ -86,6 +91,9 @@ extension Hint {
         tree.append([scope.window],in:nil)
         var pending = PendingHits(scope.screen)
         var retry: (hint:Hint, schedule:WebRetry)?
+        var wrappedRows = Set<AXUIElement>()
+        var delayed: ArraySlice<(hint:Hint, due:ContinuousClock.Instant, last:Bool)> = []
+        var resolvingRows = false
         var found = [Hint]()
         var shown = [Hint]()
         var checkedCount = 0
@@ -104,15 +112,15 @@ extension Hint {
             // Normally wait until key length is known. Slow scans may show a
             // smaller first batch with two-key codes reserved for later arrivals.
             if found.count > checkedCount, now >= nextUpdate,
-               !shown.isEmpty || found.count > alphabet.count ||
+               resolvingRows || !shown.isEmpty || found.count > alphabet.count ||
                (discovered > alphabet.count && now >= start + .milliseconds(80)) || timed {
                 // A row can still be superseded by a nested link.
                 let batch = unique(found[checkedCount...].filter { $0.webRole != "AXRow" },keeping:shown)
                 checkedCount = found.count
-                nextUpdate = now + .milliseconds(60)
                 if batch.count > shown.count {
                     guard !Task.isCancelled, timed || isCurrent() else { return nil }
                     shown = batch
+                    nextUpdate = now + .milliseconds(60)
                     await preview(batch)
                     continue
                 }
@@ -128,20 +136,52 @@ extension Hint {
                 pending.didProbe(hit)
                 if hit == .match { found.append(hint) }
                 if hit == .miss, hint.retriesHit {
-                    retry = (hint,WebRetry(start:clock.now))
+                    if hint.isPressGroup || hint.webRole == "AXRow" {
+                        // An outline may initially answer for every channel. Let the
+                        // other controls through before revisiting those points.
+                        delayed.append((hint,clock.now + .milliseconds(10),false))
+                    } else {
+                        retry = (hint,WebRetry(start:clock.now))
+                    }
                 }
                 continue
             }
             if let (element,area) = tree.next() {
                 if let hint = inspect(element,area,&tree) {
+                    if hint.isPressGroup, let row = tree.row { wrappedRows.insert(row) }
                     pending.append(hint)
                     discovered += 1
                 }
             } else if let retry {
                 try? await clock.sleep(until:retry.schedule.due)
+            } else if let item = delayed.first {
+                if !resolvingRows {
+                    // Publish even a small menu before waiting on the outline.
+                    resolvingRows = true
+                    continue
+                }
+                if wrappedRows.contains(item.hint.element) {
+                    delayed.removeFirst()
+                    continue
+                }
+                if now < item.due {
+                    try? await clock.sleep(until:item.due)
+                    continue
+                }
+                delayed.removeFirst()
+                let hit = probe(item.hint)
+                if hit == .match { found.append(item.hint) }
+                if hit == .miss {
+                    if !item.last {
+                        delayed.append((item.hint,clock.now + .milliseconds(20),true))
+                    } else if item.hint.isPressGroup {
+                        // Some renderers only resolve the most recently queried point.
+                        retry = (item.hint,WebRetry(groupStart:clock.now))
+                    }
+                }
             } else {
                 guard !Task.isCancelled, isCurrent() else { return nil }
-                return unique(found,keeping:shown)
+                return unique(found.filter { !wrappedRows.contains($0.element) },keeping:shown)
             }
         }
         return nil

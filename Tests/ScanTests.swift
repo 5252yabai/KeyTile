@@ -153,6 +153,7 @@ func checkScan() async {
     let cancelled = await stopped.value
     precondition(cancelled == nil && count == 2)
     print("Bounded retries, duplicate children, window change and cancellation OK")
+    await checkRows()
     checkHintLabels()
     checkZoomPage()
 }
