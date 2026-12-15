@@ -1,0 +1,52 @@
+# 설치와 권한
+
+```mermaid
+flowchart LR
+    A[소스 받기] --> B[서명과 빌드]
+    B --> C[앱 설치]
+    C --> D[손쉬운 사용 허용]
+    D --> E[키보드로 클릭]
+    E -. 확대할 때만 .-> F[화면 기록 허용]
+```
+
+## 처음 설치할 때
+
+[릴리스](https://github.com/5252yabai/KeyTile/releases)에서 원하는 버전의 **Source code (zip)** 을 받아 압축을 풉니다. 현재 릴리스는 소스로 제공합니다.
+
+macOS 13 이상과 macOS 14 SDK 이상을 포함한 Xcode 개발 도구가 필요합니다. 터미널에서 소스 폴더로 이동해 서명 인증서를 확인합니다.
+
+```sh
+security find-identity -v -p codesigning
+```
+
+목록에 Apple Development 인증서가 없다면 Xcode의 계정 설정에서 Apple ID를 추가하고 인증서 관리에서 발급합니다. 사용할 인증서 왼쪽의 40자리 SHA-1 값 한 줄을 소스 폴더의 `.signing-identity` 파일에 저장합니다. 이 파일은 Git에서 제외됩니다.
+
+```sh
+./build.sh
+```
+
+자체 테스트가 통과하면 앱을 설치합니다. 업데이트할 때는 메뉴 막대에서 기존 KeyTile을 먼저 종료합니다.
+
+```sh
+mkdir -p ~/Applications
+ditto build/KeyTile.app ~/Applications/KeyTile.app
+open ~/Applications/KeyTile.app
+```
+
+## 권한 확인
+
+시스템 설정 → 개인정보 보호 및 보안에서 설치한 `~/Applications/KeyTile.app`을 허용합니다. 메뉴 막대의 **클릭 권한 설정**에서도 손쉬운 사용 설정을 열 수 있습니다.
+
+| 기능 | 확인할 값 |
+| --- | --- |
+| 클릭 대상 찾기 | `Accessibility=true` |
+| 마우스 클릭 보내기 | `PostEvent=true` |
+| 격자 확대만 해당 · macOS 14 이상 | `ScreenCapture=true` |
+
+```sh
+~/Applications/KeyTile.app/Contents/MacOS/KeyTile --permissions
+```
+
+- **허용했는데 클릭이 안 될 때** 이전과 같은 인증서와 설치 경로를 사용했는지 봅니다. 서명을 바꿨다면 권한 목록에서 기존 앱을 제거하고 설치본을 다시 추가합니다.
+- **메뉴에서는 열리지만 단축키가 안 될 때** 메뉴의 단축키 등록 상태와 Karabiner 등에서 키가 재지정됐는지 확인합니다.
+- **버튼이 안 잡힐 때** 화면이 바뀌었다면 다시 호출합니다. 캔버스와 터미널은 [격자 선택](usage.md#grid)을 사용합니다.
