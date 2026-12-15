@@ -165,7 +165,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.level = .screenSaver
-        panel.collectionBehavior = [.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
+        panel.collectionBehavior = [.moveToActiveSpace,.fullScreenAuxiliary,.stationary]
         panel.hidesOnDeactivate = false
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
@@ -331,7 +331,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         let screen = NSScreen.screens[0]
         show(screen)
-        precondition(panel.isKeyWindow && panel.isVisible && canvas.bounds == canvas.grid.bounds)
+        precondition(panel.isKeyWindow && panel.isVisible && panel.isOnActiveSpace && canvas.bounds == canvas.grid.bounds)
         precondition(quartzPoint(.zero,screen:screen) == .zero)
         func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
             panel.sendEvent(NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:panel.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:code)!)
@@ -371,7 +371,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         precondition(panel.isVisible)
         press(36)
         precondition(!panel.isVisible && checkedPoint == expected)
-        show(screen)
+        toggle()
+        precondition(panel.isOnActiveSpace && panel.isVisible)
         press(53)
         precondition(!panel.isVisible)
         print("Grid, display and panel keys OK")
