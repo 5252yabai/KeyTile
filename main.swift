@@ -60,6 +60,69 @@ final class Canvas: NSView {
     var grid = Grid(bounds:.zero, columns:4) { didSet { needsDisplay = true } }
     var snapshot: NSImage? { didSet { needsDisplay = true } }
     var notice = "" { didSet { needsDisplay = true } }
+    let search = NSTextField()
+    var hints = [Hint]() { didSet { needsDisplay = true } }
+    var hintMode = false { didSet { needsDisplay = true } }
+    var query = "" { didSet { needsDisplay = true } }
+    var prefix = "" { didSet { needsDisplay = true } }
+    var hover = false { didSet { needsDisplay = true } }
+    var loading = false { didSet { needsDisplay = true } }
+    var snap: Hint? {
+        guard !grid.history.isEmpty, grid.divisible, snapshot == nil, !hintMode else { return nil }
+        let center = grid.center
+        func distance(_ hint: Hint) -> CGFloat { hypot(hint.center.x-center.x,hint.center.y-center.y) }
+        return hints.filter { grid.rect.contains($0.center) && distance($0) <= 12 }
+            .min { distance($0) < distance($1) }
+    }
+    var matches: [Hint] {
+        Array(hints.lazy.filter { self.grid.rect.contains($0.center) && $0.matches(self.query) }.prefix(Hint.limit))
+    }
+    var choices: [(String,Hint)] {
+        let items = matches
+        return items.enumerated().compactMap { index, hint in
+            let code = Hint.code(index,total:items.count)
+            return code.hasPrefix(prefix) ? (code,hint) : nil
+        }
+    }
+
+    func drawHints() {
+        let items = matches
+        let help = loading ? "클릭 대상 찾는 중…" :
+            !search.isHidden ? "검색 결과  \(items.count)    ↵ 선택    Esc 취소" :
+            "\(hover ? "이동" : "클릭")  \(choices.count)    / 검색    ⇧ 우클릭    Space 전환    Esc 닫기"
+        let layout = HintLayout(items,bounds:bounds,guideSize:CGSize(width:300,height:26),
+                                search:search.isHidden ? .null : search.frame)
+        let ink = hover ? NSColor(srgbRed:0.48,green:0.22,blue:0.02,alpha:1)
+                        : NSColor(srgbRed:0.19,green:0.20,blue:0.52,alpha:1)
+        let paper = hover ? NSColor(srgbRed:1,green:0.94,blue:0.78,alpha:0.72)
+                          : NSColor(srgbRed:0.94,green:0.95,blue:1,alpha:0.72)
+        let font = NSFont.monospacedSystemFont(ofSize:11,weight:.bold)
+        for (i,rect) in layout.badges.enumerated() {
+            let code = Hint.code(i,total:items.count)
+            guard code.hasPrefix(prefix) else { continue }
+            let path = NSBezierPath(roundedRect:rect,xRadius:4,yRadius:4)
+            paper.setFill()
+            path.fill()
+            ink.withAlphaComponent(0.58).setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+            let content = rect.insetBy(dx:2,dy:0)
+            let cellWidth = content.width/CGFloat(code.count)
+            for (index,key) in code.enumerated() {
+                let typed = index < prefix.count
+                let cell = CGRect(x:content.minX+CGFloat(index)*cellWidth,y:rect.minY,width:cellWidth,height:rect.height)
+                if typed {
+                    ink.withAlphaComponent(0.88).setFill()
+                    NSBezierPath(roundedRect:cell.insetBy(dx:0,dy:0.5),xRadius:2,yRadius:2).fill()
+                }
+                let text = String(key) as NSString
+                let attrs: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:typed ? NSColor.white : ink]
+                let size = text.size(withAttributes:attrs)
+                text.draw(at:CGPoint(x:cell.midX-size.width/2,y:cell.midY-size.height/2),withAttributes:attrs)
+            }
+        }
+        label(help,at:CGPoint(x:layout.guide.midX,y:layout.guide.midY),size:11,color:.white)
+    }
     func label(_ text: String, at point: CGPoint, size: CGFloat, color: NSColor) {
         let attrs: [NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:size, weight:.semibold), .foregroundColor:color]
         let s = text as NSString
@@ -74,6 +137,7 @@ final class Canvas: NSView {
         s.draw(in:box,withAttributes:attrs)
     }
     override func draw(_ dirtyRect: NSRect) {
+        if hintMode { drawHints(); return }
         var display = grid
         let region = grid.rect
         if let snapshot, region.width > 0, region.height > 0, !grid.history.isEmpty {
@@ -124,7 +188,13 @@ final class Canvas: NSView {
                 }
             }
         }
-        let p = display.center
+        let snapped = snap
+        let p = snapped?.center ?? display.center
+        if let snapped {
+            let ring = NSBezierPath(roundedRect:snapped.frame.insetBy(dx:-2,dy:-2),xRadius:5,yRadius:5)
+            NSColor.black.setStroke(); ring.lineWidth = 3; ring.stroke()
+            mint.setStroke(); ring.lineWidth = 1.5; ring.stroke()
+        }
         let aim = NSBezierPath()
         for d in [-1.0,1.0] {
             aim.move(to:CGPoint(x:p.x+3*d,y:p.y)); aim.line(to:CGPoint(x:p.x+11*d,y:p.y))
@@ -136,7 +206,8 @@ final class Canvas: NSView {
         mint.setStroke(); aim.stroke()
         let keys = grid.history.isEmpty ? "영역 키" : rows.map { String($0.prefix(grid.columns)) }.joined(separator:"  ")
         let zoom = grid.history.isEmpty ? "0 확대" : (snapshot == nil ? "M 확대" : "M 원본")
-        let help = grid.divisible ? "\(keys) 좁히기    ⌃+키 바로 클릭    \(zoom)" : "방향키 미세 조정"
+        let hintKey = grid.history.isEmpty ? "" : "    / 대상"
+        let help = grid.divisible ? "\(keys) 좁히기    ⌃+키 바로 클릭    \(zoom)\(hintKey)" : "방향키 미세 조정"
         label(notice.isEmpty ? "\(help)    ↵ 클릭    ⌫ 이전    Esc 닫기" : notice,
               at:CGPoint(x:bounds.midX,y:p.y < 65 ? bounds.height-28 : 50),size:13,color:.white)
     }
@@ -146,13 +217,17 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     CGPoint(x:screen.frame.minX+p.x, y:NSScreen.screens[0].frame.maxY-screen.frame.maxY+p.y)
 }
 
-final class Controller: NSObject, NSApplicationDelegate {
+final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
     let panel = Overlay(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let canvas = Canvas()
     var target: NSScreen?
     var hotKey: EventHotKeyRef?
+    var hintHotKey: EventHotKeyRef?
     var shortcut = "⌃⌘G"
+    var hintShortcut = "⌃⌘B"
+    var search: NSTextField { canvas.search }
+    var scan: Task<Void,Never>?
     var columns = UserDefaults.standard.integer(forKey:"columns")
     var capture: Task<Void,Never>?
     var checkedPoint: CGPoint?
@@ -161,7 +236,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if !(3...5).contains(columns) { columns = 4 }
         panel.animationBehavior = .none
-        panel.onHide = { [weak self] in self?.resetZoom() }
+        panel.onHide = { [weak self] in self?.clearSelection() }
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.level = .screenSaver
@@ -170,6 +245,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.contentView = canvas
+        search.placeholderString = "이름 검색 · ↵ 선택 · Esc 취소"
+        search.bezelStyle = .roundedBezel
+        search.delegate = self
+        search.isHidden = true
+        canvas.addSubview(search)
         panel.handle = { [weak self] in self?.key($0) }
         if checking { check(); return }
         if CommandLine.arguments.contains("--permissions") {
@@ -178,23 +258,32 @@ final class Controller: NSObject, NSApplicationDelegate {
             return
         }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        let status = InstallEventHandler(GetApplicationEventTarget(), { _,_,context in
-            guard let context else { return OSStatus(eventNotHandledErr) }
-            Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue().toggle()
+        let status = InstallEventHandler(GetApplicationEventTarget(), { _,event,context in
+            var hotKeyID = EventHotKeyID()
+            guard let context, let event,
+                  GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),
+                                    nil,MemoryLayout<EventHotKeyID>.size,nil,&hotKeyID) == noErr,
+                  hotKeyID.signature == 0x4B54494C else { return OSStatus(eventNotHandledErr) }
+            Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue().toggleMode(hints:hotKeyID.id == 2)
             return noErr
         },1,&spec,Unmanaged.passUnretained(self).toOpaque(),nil)
         if status != noErr || RegisterEventHotKey(UInt32(kVK_ANSI_G),UInt32(controlKey | cmdKey),
             EventHotKeyID(signature:0x4B54494C,id:1),GetApplicationEventTarget(),0,&hotKey) != noErr {
             shortcut = "단축키 등록 실패"
         }
+        if status != noErr || RegisterEventHotKey(UInt32(kVK_ANSI_B),UInt32(controlKey | cmdKey),
+            EventHotKeyID(signature:0x4B54494C,id:2),GetApplicationEventTarget(),0,&hintHotKey) != noErr {
+            hintShortcut = "단축키 등록 실패"
+        }
         item.button?.image = NSImage(systemSymbolName:"square.grid.3x3",accessibilityDescription:"KeyTile") ?? NSImage(systemSymbolName:"grid",accessibilityDescription:"KeyTile")
         menu()
-        print("KeyTile \(shortcut)")
+        print("KeyTile \(shortcut)  \(hintShortcut)")
         fflush(stdout)
     }
     func menu() {
         let m = NSMenu()
         m.addItem(withTitle:"영역 선택    \(shortcut)",action:#selector(toggle),keyEquivalent:"")
+        m.addItem(withTitle:"클릭 대상 선택    \(hintShortcut)",action:#selector(toggleHints),keyEquivalent:"")
         m.addItem(withTitle:"클릭 권한 설정…",action:#selector(permission),keyEquivalent:"")
         m.addItem(.separator())
         for n in 3...5 {
@@ -217,16 +306,108 @@ final class Controller: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
     func applicationDidChangeScreenParameters(_ notification: Notification) { panel.orderOut(nil) }
-    @objc func toggle() {
-        if panel.isVisible { panel.orderOut(nil); return }
-        if let screen = NSScreen.main { show(screen) }
+    @objc func toggle() { toggleMode(hints:false) }
+    @objc func toggleHints() { toggleMode(hints:true) }
+    func toggleMode(hints: Bool) {
+        if panel.isVisible && canvas.hintMode == hints { panel.orderOut(nil); return }
+        if let screen = panel.isVisible ? target : NSScreen.main { show(screen,hints:hints) }
     }
-    func show(_ screen: NSScreen) {
+    func clearSelection() {
+        scan?.cancel()
+        scan = nil
+        canvas.loading = false
+        canvas.hints = []
+        canvas.hintMode = false
+        resetSearch()
         resetZoom()
+    }
+    func show(_ screen: NSScreen, hints: Bool = false) {
+        clearSelection()
         target = screen
         panel.setFrame(screen.frame,display:false,animate:false)
         canvas.grid = Grid(bounds:CGRect(origin:.zero,size:screen.frame.size),columns:columns)
+        canvas.hintMode = hints
+        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         panel.makeKeyAndOrderFront(nil)
+        guard !checking else { return }
+        guard AXIsProcessTrusted(), let pid, pid != getpid() else {
+            if hints { fallback("손쉬운 사용 권한과 활성 창을 확인하세요") }
+            return
+        }
+        let frame = CGRect(origin:quartzPoint(.zero,screen:screen),size:screen.frame.size)
+        canvas.loading = true
+        scan = Task { @MainActor in
+            let result = await Hint.scan(pid:pid,screen:frame)
+            guard !Task.isCancelled else { return }
+            canvas.loading = false
+            canvas.hints = result
+            if canvas.hintMode && canvas.choices.isEmpty && canvas.query.isEmpty {
+                fallback("인식된 대상 없음 · 격자 선택")
+            }
+        }
+    }
+    func fallback(_ reason: String) {
+        canvas.hintMode = false
+        resetSearch()
+        canvas.notice = reason
+    }
+    func resetSearch() {
+        if !search.isHidden {
+            panel.makeFirstResponder(nil)
+            search.isHidden = true
+        }
+        search.stringValue = ""
+        canvas.query = ""
+        canvas.prefix = ""
+        canvas.hover = false
+    }
+    func controlTextDidChange(_ obj: Notification) {
+        canvas.query = search.stringValue
+    }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        if command == #selector(NSResponder.cancelOperation(_:)) {
+            resetSearch()
+            return true
+        }
+        if command == #selector(NSResponder.insertNewline(_:)) {
+            canvas.query = search.stringValue
+            let matches = canvas.choices
+            if matches.count == 1, let screen = target {
+                finish(screen,moveOnly:canvas.hover,hint:matches[0].1)
+            } else if !matches.isEmpty {
+                panel.makeFirstResponder(nil)
+                search.isHidden = true
+            } else {
+                NSSound.beep()
+            }
+            return true
+        }
+        return false
+    }
+    func hintKey(_ event: NSEvent, screen: NSScreen) {
+        switch event.keyCode {
+        case 51:
+            if !canvas.prefix.isEmpty { canvas.prefix = "" }
+            else if !canvas.query.isEmpty || canvas.hover { resetSearch() }
+            else { canvas.hintMode = false }
+        case 44:
+            canvas.prefix = ""
+            search.frame = CGRect(x:canvas.bounds.midX-160,y:38,width:320,height:28)
+            search.isHidden = false
+            panel.makeFirstResponder(search)
+        case 49: canvas.hover.toggle()
+        default:
+            guard !canvas.loading, let key = Hint.keys[event.keyCode] else { return }
+            let typed = canvas.prefix + String(key)
+            let choices = canvas.choices
+            if let match = choices.first(where:{ $0.0 == typed }) {
+                finish(screen,moveOnly:canvas.hover,right:event.modifierFlags.contains(.shift),hint:match.1)
+            } else if choices.contains(where:{ $0.0.hasPrefix(typed) }) {
+                canvas.prefix = typed
+            } else {
+                NSSound.beep()
+            }
+        }
     }
     func resetZoom() {
         capture?.cancel()
@@ -271,13 +452,22 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard let screen = target else { return }
         let code = event.keyCode
         if event.isARepeat && !(123...126).contains(code) { return }
+        if canvas.hintMode && code != 53 && code != 48 { hintKey(event,screen:screen); return }
+        if capture == nil { canvas.notice = "" }
         let shift = event.modifierFlags.contains(.shift)
         let step: CGFloat = shift ? 10 : 1
         switch code {
         case 53: panel.orderOut(nil)
         case 48:
             let screens = NSScreen.screens
-            if let i = screens.firstIndex(of:screen) { show(screens[(i+1)%screens.count]) }
+            if let i = screens.firstIndex(of:screen) { show(screens[(i+1)%screens.count],hints:canvas.hintMode) }
+        case 44 where !canvas.grid.history.isEmpty:
+            if canvas.loading || !canvas.choices.isEmpty {
+                resetZoom()
+                canvas.hintMode = true
+            } else {
+                canvas.notice = "이 영역에 인식된 대상 없음 · 격자 선택"
+            }
         case 51: _ = canvas.grid.history.popLast()
         case 18,19,20:
             let option = NSMenuItem()
@@ -291,13 +481,27 @@ final class Controller: NSObject, NSApplicationDelegate {
         case 29: zoom(screen)
         case 46 where !canvas.grid.history.isEmpty: zoom(screen)
         case 36,76,49:
-            finish(screen,moveOnly:code == 49,right:shift,double:event.modifierFlags.contains(.option))
+            finish(screen,moveOnly:code == 49,right:shift,double:event.modifierFlags.contains(.option),hint:canvas.snap)
         default:
             if canvas.grid.select(code), event.modifierFlags.contains(.control) { finish(screen) }
         }
     }
-    func finish(_ screen: NSScreen, moveOnly: Bool = false, right: Bool = false, double: Bool = false) {
-        let point = quartzPoint(canvas.grid.center,screen:screen)
+    func finish(_ screen: NSScreen, moveOnly: Bool = false, right: Bool = false, double: Bool = false, hint: Hint? = nil) {
+        let point = quartzPoint(hint?.center ?? canvas.grid.center,screen:screen)
+        if let hint, !checking, !hint.stillValid(at:point) {
+            canvas.hints = []
+            fallback("대상이 변경되어 중단했습니다 · \(hintShortcut) 다시 탐색")
+            return
+        }
+        if let hint, hint.isTab, !checking, !right, !double, !moveOnly {
+            if AXUIElementPerformAction(hint.element,kAXPressAction as CFString) == .success {
+                panel.orderOut(nil)
+            } else {
+                canvas.hints = []
+                fallback("탭을 선택할 수 없습니다 · \(hintShortcut) 다시 탐색")
+            }
+            return
+        }
         panel.orderOut(nil)
         if checking { checkedPoint = point; return }
         if !moveOnly && !CGPreflightPostEventAccess() { permission(); return }
@@ -334,7 +538,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         precondition(panel.isKeyWindow && panel.isVisible && panel.isOnActiveSpace && canvas.bounds == canvas.grid.bounds)
         precondition(quartzPoint(.zero,screen:screen) == .zero)
         func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
-            panel.sendEvent(NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:panel.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:code)!)
+            panel.sendEvent(NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:panel.windowNumber,context:nil,characters:code == 36 ? "\r" : "",charactersIgnoringModifiers:code == 36 ? "\r" : "",isARepeat:false,keyCode:code)!)
         }
         press(46)
         precondition(canvas.grid.history == [Grid(bounds:canvas.bounds,columns:columns).cell(2,6)])
@@ -375,6 +579,104 @@ final class Controller: NSObject, NSApplicationDelegate {
         precondition(panel.isOnActiveSpace && panel.isVisible)
         press(53)
         precondition(!panel.isVisible)
+        let element = AXUIElementCreateSystemWide()
+        func sampleHint(_ x: CGFloat,_ y: CGFloat,_ title: String) -> Hint {
+            Hint(element:element,frame:CGRect(x:x-10,y:y-8,width:20,height:16),title:title)
+        }
+        for role in ["AXLink","AXButton","AXCheckBox","AXPopUpButton","AXTextField"] {
+            precondition(Hint.webControl(role))
+        }
+        for role in ["AXRow","AXStaticText","AXGroup","AXCell"] {
+            precondition(!Hint.webControl(role))
+        }
+        precondition(Hint.webControl("AXRow",subrole:"AXOutlineRow"))
+        let row = Hint(element:element,frame:CGRect(x:20,y:30,width:200,height:30),title:"file",webRole:"AXRow")
+        let link = Hint(element:element,frame:CGRect(x:40,y:32,width:40,height:20),title:"file",webRole:"AXLink")
+        precondition(Hint.unique([row]).count == 1)
+        let targets = Hint.unique([row,link,link])
+        precondition(targets.count == 1 && targets[0].webRole == "AXLink")
+        for count in [1,Hint.alphabet.count,Hint.alphabet.count+1,Hint.limit] {
+            let labels = (0..<count).map { Hint.code($0,total:count) }
+            precondition(Set(labels).count == count && labels.allSatisfy { $0.count == labels[0].count })
+            precondition(labels.joined().allSatisfy { Hint.keys.values.contains($0) && $0 != "/" })
+        }
+        show(screen,hints:true)
+        let many = (0..<35).map { sampleHint(CGFloat($0*16+15),150,"Item \($0)") }
+        let layoutBounds = CGRect(x:0,y:0,width:900,height:520)
+        func layoutBadges(_ hints: [Hint]) -> [CGRect] {
+            let result = HintLayout(hints,bounds:layoutBounds,guideSize:CGSize(width:300,height:26),search:.null)
+            for (i,box) in result.badges.enumerated() {
+                precondition(layoutBounds.contains(box) && !box.intersects(result.guide))
+                precondition(!result.badges.prefix(i).contains { $0.intersects(box) })
+            }
+            return result.badges
+        }
+        let tabs = (0..<7).map { i in
+            Hint(element:element,frame:CGRect(x:6,y:34+i*32,width:224,height:30),title:"Tab",isTab:true)
+        }
+        let tabBadges = layoutBadges(tabs)
+        precondition(tabBadges.allSatisfy { $0.minX == tabBadges[0].minX })
+        precondition(zip(tabs,tabBadges).allSatisfy { $0.frame.contains(CGPoint(x:$1.midX,y:$1.midY)) })
+        let strip: [Hint] = (0..<12).map { (i: Int) in
+            let x = CGFloat(60 + i * 42)
+            return sampleHint(x,CGFloat(65 + i % 3),"Menu")
+        }
+        let badges = layoutBadges(strip)
+        precondition(badges.allSatisfy { $0.midY == badges[0].midY })
+        precondition(zip(strip,badges).allSatisfy { $0.frame.intersects($1) && abs($0.center.x-$1.midX) <= 0.5 })
+        precondition(layoutBadges(many).count == many.count)
+        print("Sidebar and dense hint layout OK")
+        canvas.hints = many
+        precondition(canvas.choices[0].0 == "AA")
+        press(0)
+        precondition(canvas.prefix == "A" && canvas.choices.count == Hint.alphabet.count)
+        precondition(canvas.choices[1].0 == "AS" && canvas.choices.allSatisfy { $0.0.hasPrefix("A") })
+        press(51)
+        precondition(canvas.prefix.isEmpty)
+        press(49)
+        precondition(canvas.hover)
+        press(1); press(0)
+        precondition(!panel.isVisible && checkedPoint == many[Hint.alphabet.count].center)
+        precondition(!canvas.hover && canvas.hints.isEmpty)
+        show(screen)
+        press(12)
+        let point = canvas.grid.center
+        let save = sampleHint(point.x+6,point.y,"저장")
+        let outside = sampleHint(canvas.bounds.midX,canvas.bounds.midY,"Save As")
+        canvas.hints = [outside,save]
+        precondition(canvas.snap?.center == save.center)
+        press(124)
+        precondition(canvas.snap == nil)
+        press(51); press(44)
+        precondition(canvas.hintMode && canvas.choices.count == 1)
+        press(51)
+        precondition(!canvas.hintMode && canvas.grid.history.count == 1)
+        press(36)
+        precondition(checkedPoint == save.center)
+        show(screen,hints:true)
+        canvas.hints = [save,outside]
+        press(44)
+        precondition(!search.isHidden && search.currentEditor() != nil)
+        search.stringValue = "저장"
+        controlTextDidChange(Notification(name:NSControl.textDidChangeNotification))
+        precondition(canvas.choices.count == 1 && canvas.choices[0].1.center == save.center)
+        press(36)
+        precondition(!panel.isVisible && checkedPoint == save.center && search.stringValue.isEmpty)
+        show(screen,hints:true)
+        canvas.hints = many
+        press(44)
+        search.stringValue = "ITEM"
+        press(36)
+        precondition(panel.isVisible && search.isHidden && canvas.choices.count == many.count)
+        press(0); press(1,.shift)
+        precondition(!panel.isVisible && checkedPoint == many[1].center)
+        show(screen,hints:true)
+        fallback("대상 없음")
+        precondition(!canvas.hintMode && canvas.grid.history.isEmpty)
+        press(44)
+        precondition(canvas.grid.rect.maxX == canvas.bounds.maxX)
+        press(53)
+        print("Hints, filtering, scoped selection, snap and fallback OK")
         print("Grid, display and panel keys OK")
         NSApp.terminate(nil)
     }
