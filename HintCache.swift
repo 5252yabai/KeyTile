@@ -17,7 +17,11 @@ struct HintScope: Equatable {
 
 @MainActor
 final class HintCache {
-    private var entry: (scope: HintScope, task: Task<[Hint],Never>)?
+    private final class Preview {
+        var first: [Hint]?
+        var show: (([Hint]) -> Void)?
+    }
+    private var entry: (scope: HintScope, task: Task<[Hint],Never>, preview: Preview)?
     private var expiry: Task<Void,Never>?
     private var observer: AXObserver?
 
@@ -35,16 +39,29 @@ final class HintCache {
         }
     }
 
-    func load(_ scope: HintScope, preload: Bool) -> Task<[Hint],Never> {
+    func load(_ scope: HintScope, preload: Bool, preview: (([Hint]) -> Void)? = nil) -> Task<[Hint],Never> {
         if let entry, entry.scope == scope, !entry.task.isCancelled {
-            if !preload { requested = true }
+            if !preload {
+                requested = true
+                entry.preview.show = preview
+                if let first = entry.preview.first { preview?(first) }
+            }
             return entry.task
         }
         invalidate()
         watch(scope.pid)
         requested = !preload
-        let task = Task(priority:.userInitiated) { await Hint.scan(scope) }
-        entry = (scope,task)
+        let progress = Preview()
+        progress.show = preview
+        let task = Task(priority:.userInitiated) {
+            defer { progress.first = nil; progress.show = nil }
+            return await Hint.scan(scope) { batch in
+                guard !Task.isCancelled else { return }
+                progress.first = batch
+                progress.show?(batch)
+            }
+        }
+        entry = (scope,task,progress)
         expiry = Task { [weak self] in
             let hints = await task.value
             guard !Task.isCancelled else { return }

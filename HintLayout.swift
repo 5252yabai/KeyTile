@@ -5,7 +5,9 @@ struct HintLayout {
     let guide: CGRect
 
     init(_ hints: [Hint], bounds: CGRect, guideSize: CGSize, search: CGRect) {
-        let frames = hints.map(\.frame)
+        // Code order stays fixed when more controls arrive above the first batch.
+        let order = hints.indices.sorted { hints[$0].frame.midY < hints[$1].frame.midY }
+        let frames = order.map { hints[$0].frame }
         let safe = bounds.insetBy(dx:3,dy:3)
         let corners = [safe.minX+9,safe.maxX-guideSize.width-9,safe.midX-guideSize.width/2]
         let guides = corners.map { CGRect(x:$0,y:safe.maxY-guideSize.height-9,width:guideSize.width,height:guideSize.height) }
@@ -31,7 +33,7 @@ struct HintLayout {
             let baseline = middle-lift
             for i in (row..<end).sorted(by:{ frames[$0].midX < frames[$1].midX }) {
                 let f = frames[i]
-                let x = hints[i].isTab && f.width > 80 ? f.maxX-width/2-5 : f.midX
+                let x = hints[order[i]].isTab && f.width > 80 ? f.maxX-width/2-5 : f.midX
                 // Keep the badge on the control. Only other badges and the HUD displace it.
                 let options = [box(x,baseline),box(x+7,baseline),box(x-7,baseline),
                                box(x,baseline+19),box(x,baseline-19)]
@@ -45,7 +47,7 @@ struct HintLayout {
                 }
                 let rect = chosen ?? options[0]
                 taken.append(rect)
-                boxes[i] = rect
+                boxes[order[i]] = rect
             }
             row = end
         }

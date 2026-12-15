@@ -143,7 +143,7 @@ struct Hint {
         return (role,children)
     }
 
-    static func scan(_ scope: HintScope) async -> [Hint] {
+    static func scan(_ scope: HintScope, preview: @MainActor ([Hint]) -> Void) async -> [Hint] {
         let window = scope.window, screen = scope.screen
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.12)
@@ -152,6 +152,8 @@ struct Hint {
         var stack = [(window,false)]
         var webAreas = [AXUIElement]()
         var found = [Hint]()
+        var first = [Hint]()
+        var threshold = alphabet.count + 1
         let clock = ContinuousClock()
         let deadline = clock.now + .milliseconds(1200)
         // Keep probing the same point until resolved. Traverse the tree between probes.
@@ -163,6 +165,16 @@ struct Hint {
                 let (hint,point) = queue[next]
                 if hint.hitTest(at:point,using:system) {
                     found.append(hint)
+                    if first.isEmpty, found.count >= threshold {
+                        // Rows can be superseded by nested links. Wait for two-key codes to be certain.
+                        let batch = unique(found.filter { $0.webRole != "AXRow" })
+                        if batch.count > alphabet.count {
+                            first = batch
+                            await preview(batch)
+                        } else {
+                            threshold += alphabet.count + 1 - batch.count
+                        }
+                    }
                 } else if hint.webRole != nil {
                     if retry == nil {
                         retry = WebRetry(start:clock.now)
@@ -216,16 +228,18 @@ struct Hint {
                             webRole:semantic ? role : nil,isTab:tab)
             queue.append((hint,point))
         }
-        return unique(found)
+        return unique(found,keeping:first)
     }
 
-    static func unique(_ found: [Hint]) -> [Hint] {
+    private var positionKey: [Int] { [Int(center.x),Int(center.y)] }
+
+    static func unique(_ found: [Hint], keeping first: [Hint] = []) -> [Hint] {
         let links = found.filter { $0.webRole == "AXLink" }
-        var seen = Set<[Int]>()
-        return found.sorted { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
+        var seen = Set(first.map(\.positionKey))
+        return first + found.sorted { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
             .filter { hint in
                 if hint.webRole == "AXRow", links.contains(where:{ hint.frame.contains($0.center) }) { return false }
-                return seen.insert([Int(hint.center.x),Int(hint.center.y)]).inserted
+                return seen.insert(hint.positionKey).inserted
             }
             .sorted { ($0.frame.midY,$0.frame.midX) < ($1.frame.midY,$1.frame.midX) }
     }

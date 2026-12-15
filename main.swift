@@ -87,7 +87,7 @@ final class Canvas: NSView {
 
     func drawHints() {
         let items = matches
-        let help = loading ? "클릭 대상 찾는 중…" :
+        let help = loading && hints.isEmpty ? "클릭 대상 찾는 중…" :
             !search.isHidden ? "검색 결과  \(items.count)    ↵ 선택    Esc 취소" :
             "\(hover ? "이동" : "클릭")  \(choices.count)    / 검색    ⇧ 우클릭    Space 전환    Esc 닫기"
         let layout = HintLayout(items,bounds:bounds,guideSize:CGSize(width:300,height:26),
@@ -376,10 +376,15 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             guard !Task.isCancelled else { return }
             var result = [Hint]()
             if let scope {
-                let work = cache.load(scope,preload:false)
+                hintScope = scope
+                let work = cache.load(scope,preload:false) { [weak self] batch in
+                    guard let self, self.hintScope == scope, self.canvas.loading, self.canvas.hintMode,
+                          self.canvas.grid.history.isEmpty, self.search.isHidden,
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return }
+                    self.canvas.hints = batch
+                }
                 result = await withTaskCancellationHandler(operation:{ await work.value },onCancel:{ work.cancel() })
                 guard !Task.isCancelled else { return }
-                hintScope = scope
             }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                 panel.orderOut(nil)
@@ -435,15 +440,19 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         case 51:
             if !canvas.prefix.isEmpty { canvas.prefix = "" }
             else if !canvas.query.isEmpty || canvas.hover { resetSearch() }
-            else { canvas.hintMode = false }
+            else {
+                if canvas.loading { canvas.hints = [] }
+                canvas.hintMode = false
+            }
         case 44:
+            if canvas.loading { canvas.hints = [] }
             canvas.prefix = ""
             search.frame = CGRect(x:canvas.bounds.midX-160,y:38,width:320,height:28)
             search.isHidden = false
             panel.makeFirstResponder(search)
         case 49: canvas.hover.toggle()
         default:
-            guard !canvas.loading, let key = Hint.keys[event.keyCode] else { return }
+            guard !canvas.hints.isEmpty, let key = Hint.keys[event.keyCode] else { return }
             let typed = canvas.prefix + String(key)
             let choices = canvas.choices
             if let match = choices.first(where:{ $0.0 == typed }) {
@@ -540,6 +549,8 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     func finish(_ screen: NSScreen, moveOnly: Bool = false, right: Bool = false, double: Bool = false, hint: Hint? = nil) {
         let point = quartzPoint(hint?.center ?? canvas.grid.center,screen:screen)
         invalidateHints()
+        scan?.cancel()
+        canvas.loading = false
         if let hint, !checking, !isCurrent(hint,at:point) {
             canvas.hints = []
             fallback("대상이 변경되어 중단했습니다 · \(hintShortcut) 다시 탐색")
@@ -696,9 +707,23 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         precondition(zip(strip,badges).allSatisfy { $0.frame.intersects($1) && abs($0.center.x-$1.midX) <= 0.5 })
         precondition(layoutBadges(many).count == many.count)
         print("Sidebar and dense hint layout OK")
-        canvas.hints = many
+        let first = Array(many.prefix(Hint.alphabet.count+1))
+        canvas.loading = true
+        canvas.hints = first
+        press(0); press(1)
+        precondition(!panel.isVisible && checkedPoint == first[1].center && !canvas.loading)
+        show(screen,hints:true)
+        canvas.loading = true
+        canvas.hints = first
         precondition(canvas.choices[0].0 == "AA")
         press(0)
+        let above = sampleHint(300,70,"Later")
+        canvas.hints = Hint.unique([above] + many,keeping:first)
+        canvas.loading = false
+        precondition(canvas.hints.count == many.count+1 && canvas.hints[first.count].title == "Later")
+        precondition(canvas.choices[1].1.title == many[1].title)
+        precondition(layoutBadges(canvas.hints)[first.count].midY < 100)
+        canvas.hints = many
         precondition(canvas.prefix == "A" && canvas.choices.count == Hint.alphabet.count)
         precondition(canvas.choices[1].0 == "AS" && canvas.choices.allSatisfy { $0.0.hasPrefix("A") })
         press(51)
