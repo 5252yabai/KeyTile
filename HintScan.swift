@@ -38,11 +38,10 @@ struct HintTree {
     }
 }
 
-// AX hit tests can report the result of the previous point. Keep a retry on
-// its point, but use the wait to discover candidates in other screen regions.
+// Keep slow web controls in one corner from delaying retries elsewhere.
 private struct PendingHits {
     let middle: CGPoint
-    private var regions = [ArraySlice<Hint>](repeating:[],count:4)
+    private var regions = [ArraySlice<(hint:Hint, due:ContinuousClock.Instant)>](repeating:[],count:4)
     private var cursor = 0
     private var burst = 0
 
@@ -50,10 +49,10 @@ private struct PendingHits {
         middle = CGPoint(x:screen.width/2,y:screen.height/2)
     }
 
-    mutating func append(_ hint: Hint) {
+    mutating func append(_ hint: Hint, due: ContinuousClock.Instant) {
         let point = hint.center
         let region = (point.x >= middle.x ? 1 : 0) + (point.y >= middle.y ? 2 : 0)
-        regions[region].append(hint)
+        regions[region].append((hint,due))
     }
 
     private mutating func rotate() {
@@ -61,8 +60,9 @@ private struct PendingHits {
         burst = 0
     }
 
-    // Drain a short run of responsive controls, but yield the region on a miss.
-    mutating func next() -> Hint? {
+    var isEmpty: Bool { regions.allSatisfy { $0.isEmpty } }
+
+    mutating func next() -> (hint:Hint, due:ContinuousClock.Instant)? {
         for _ in regions.indices {
             if let hint = regions[cursor].popFirst() {
                 burst += 1
@@ -93,11 +93,10 @@ extension Hint {
         var retry: (hint:Hint, schedule:WebRetry)?
         var wrappedRows = Set<AXUIElement>()
         var delayed: ArraySlice<(hint:Hint, due:ContinuousClock.Instant, last:Bool)> = []
-        var resolvingRows = false
+        var retrying = false
         var found = [Hint]()
         var shown = [Hint]()
         var checkedCount = 0
-        var discovered = 0
         let clock = ContinuousClock()
         let start = clock.now
         var checkpoint = start + .milliseconds(1200)
@@ -109,57 +108,47 @@ extension Hint {
                 guard isCurrent() else { return nil }
                 checkpoint = now + .milliseconds(1200)
             }
-            // Normally wait until key length is known. Slow scans may show a
-            // smaller first batch with two-key codes reserved for later arrivals.
+            // A fast, small window can finish with one-key labels. Otherwise
+            // publish confirmed controls without waiting for the whole tree.
             if found.count > checkedCount, now >= nextUpdate,
-               resolvingRows || !shown.isEmpty || found.count > alphabet.count ||
-               (discovered > alphabet.count && now >= start + .milliseconds(80)) || timed {
+               retrying || !shown.isEmpty || found.count > alphabet.count ||
+               now >= start + .milliseconds(32) {
                 // A row can still be superseded by a nested link.
                 let batch = unique(found[checkedCount...].filter { $0.webRole != "AXRow" },keeping:shown)
                 checkedCount = found.count
                 if batch.count > shown.count {
                     guard !Task.isCancelled, timed || isCurrent() else { return nil }
                     shown = batch
-                    nextUpdate = now + .milliseconds(60)
+                    nextUpdate = now + .milliseconds(now < start + .milliseconds(180) ? 32 : 60)
                     await preview(batch)
                     continue
                 }
             }
-            if var waiting = retry, now >= waiting.schedule.due {
+            if let (element,area) = tree.next() {
+                guard let hint = inspect(element,area,&tree), !Task.isCancelled else { continue }
+                if hint.isPressGroup, let row = tree.row { wrappedRows.insert(row) }
+                let hit = probe(hint)
+                if hit == .match { found.append(hint) }
+                if hit == .miss, hint.retriesHit {
+                    let due = clock.now + .microseconds(WebRetry.delay)
+                    if hint.isPressGroup || hint.webRole == "AXRow" {
+                        delayed.append((hint,due,false))
+                    } else {
+                        pending.append(hint,due:due)
+                    }
+                }
+            } else if !retrying && (!delayed.isEmpty || !pending.isEmpty) {
+                // Show responsive controls before waiting for retries.
+                retrying = true
+            } else if var waiting = retry {
+                if now < waiting.schedule.due {
+                    try? await clock.sleep(until:waiting.schedule.due)
+                    continue
+                }
                 let hit = probe(waiting.hint)
                 if hit == .match { found.append(waiting.hint) }
                 retry = hit == .miss && waiting.schedule.retryAfterMiss() ? waiting : nil
-                continue
-            }
-            if retry == nil, let hint = pending.next() {
-                let hit = probe(hint)
-                pending.didProbe(hit)
-                if hit == .match { found.append(hint) }
-                if hit == .miss, hint.retriesHit {
-                    if hint.isPressGroup || hint.webRole == "AXRow" {
-                        // An outline may initially answer for every channel. Let the
-                        // other controls through before revisiting those points.
-                        delayed.append((hint,clock.now + .milliseconds(10),false))
-                    } else {
-                        retry = (hint,WebRetry(start:clock.now))
-                    }
-                }
-                continue
-            }
-            if let (element,area) = tree.next() {
-                if let hint = inspect(element,area,&tree) {
-                    if hint.isPressGroup, let row = tree.row { wrappedRows.insert(row) }
-                    pending.append(hint)
-                    discovered += 1
-                }
-            } else if let retry {
-                try? await clock.sleep(until:retry.schedule.due)
-            } else if let item = delayed.first {
-                if !resolvingRows {
-                    // Publish even a small menu before waiting on the outline.
-                    resolvingRows = true
-                    continue
-                }
+            } else if let item = delayed.first, item.due <= now || pending.isEmpty {
                 if wrappedRows.contains(item.hint.element) {
                     delayed.removeFirst()
                     continue
@@ -179,6 +168,14 @@ extension Hint {
                         retry = (item.hint,WebRetry(groupStart:clock.now))
                     }
                 }
+            } else if let item = pending.next() {
+                if now < item.due { try? await clock.sleep(until:item.due) }
+                guard !Task.isCancelled else { return nil }
+                let hit = probe(item.hint)
+                pending.didProbe(hit)
+                if hit == .match { found.append(item.hint) }
+                // Only a persistent miss needs uninterrupted probes at this point.
+                if hit == .miss { retry = (item.hint,WebRetry(start:clock.now)) }
             } else {
                 guard !Task.isCancelled, isCurrent() else { return nil }
                 return unique(found.filter { !wrappedRows.contains($0.element) },keeping:shown)

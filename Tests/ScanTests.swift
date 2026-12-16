@@ -53,11 +53,11 @@ func checkScan() async {
     var original = [Hint.Identity:String]()
     var first: Duration?
     var updates = 0
-    var lateUpdate = false
     var previous = 0
     let result = await Hint.collect(fixture.scope,inspect:fixture.inspect,probe:{ hint in
         if hint.title == "Tool" { return .match }
         if began[hint.element] == nil { began[hint.element] = clock.now }
+        else { precondition(began.count == 130, "Retried before checking the other controls") }
         return clock.now-began[hint.element]! >= .milliseconds(10) ? .match : .miss
     },isCurrent:{ true }) { batch in
         let elapsed = clock.now-start
@@ -87,10 +87,9 @@ func checkScan() async {
             canvas.query = ""
             canvas.prefix = "A"
         }
-        if elapsed > .milliseconds(1200) { lateUpdate = true }
     }
     let end = clock.now-start
-    precondition(result?.count == 138 && began.count == 130 && updates > 2 && lateUpdate)
+    precondition(result?.count == 138 && began.count == 130 && updates >= 1)
     canvas.present(result!,in:fixture.scope)
     precondition(canvas.prefix == "A")
     canvas.prefix = ""
@@ -110,7 +109,9 @@ func checkScan() async {
     var seen = Set<AXUIElement>()
     let mixed = await Hint.collect(split.scope,inspect:split.inspect,probe:{ hint in
         if hint.title == "Tool" { return .match }
-        return seen.insert(hint.element).inserted ? .miss : .match
+        if seen.insert(hint.element).inserted { return .miss }
+        if samples == 1 && hint.element == split.buttons[0] { usleep(40_000) }
+        return .match
     },isCurrent:{ true }) { batch in
         samples += 1
         filtered.present(batch,in:split.scope,preview:true)
@@ -128,13 +129,42 @@ func checkScan() async {
     precondition(filtered.choices.contains { $0.1.center.x < 600 && $0.1.center.y > 700 })
     print("Bottom and right tools with an active search OK")
 
+    // A renderer may only resolve the last queried position. Require a
+    // consecutive pair, and make sure other regions get a turn first.
+    var last: AXUIElement?
+    var tries = [AXUIElement:Int]()
+    var order = [AXUIElement]()
+    let sticky = await Hint.collect(split.scope,inspect:split.inspect,probe:{ hint in
+        defer { last = hint.element }
+        tries[hint.element,default:0] += 1
+        if tries[hint.element] == 2 { order.append(hint.element) }
+        return last == hint.element ? .match : .miss
+    },isCurrent:{ true }) { _ in }
+    precondition(sticky?.count == 138 && tries.values.allSatisfy { $0 <= 4 })
+    precondition(order.prefix(4).contains { split.buttons.suffix(8).contains($0) })
+
+    // Exercise the 32 ms preview and the 1.2 s checkpoint independently of
+    // retry throughput. Do not assume a slow scan just because many hits miss.
+    var checked = 0
+    var sizes = [Int]()
+    let slow = await Hint.collect(fixture.scope,inspect:fixture.inspect,probe:{ _ in
+        checked += 1
+        if checked == 5 { usleep(40_000) }
+        if checked == 35 { usleep(1_210_000) }
+        return .match
+    },isCurrent:{ true }) { batch in
+        sizes.append(batch.count)
+    }
+    precondition(sizes.first == 5 && sizes.contains(35) && slow?.count == 138)
+    print("Early small batch, delayed preview and consecutive web probes OK")
+
     var attempts = [AXUIElement:Int]()
     let limited = await Hint.collect(fixture.scope,inspect:fixture.inspect,probe:{ hint in
         attempts[hint.element,default:0] += 1
         return hint.element == fixture.buttons[0] ? .miss : .child
     },isCurrent:{ true }) { _ in preconditionFailure("Published unverified control") }
-    precondition(limited?.isEmpty == true && attempts.count == 138 && attempts[fixture.buttons[0]] == 3)
-    precondition(attempts.values.reduce(0,+) == 140)
+    precondition(limited?.isEmpty == true && attempts.count == 138 && attempts[fixture.buttons[0]] == 4)
+    precondition(attempts.values.reduce(0,+) == 141)
 
     var current = true
     var count = 0

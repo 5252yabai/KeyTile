@@ -22,7 +22,8 @@ struct HintLayout {
                    y:min(max(y-8,safe.minY),safe.maxY-16).rounded(),width:width,height:16)
         }
         func free(_ rect: CGRect) -> Bool {
-            !taken.contains { $0.intersects(rect.insetBy(dx:-2,dy:-2)) }
+            let padded = rect.insetBy(dx:-2,dy:-2)
+            return !taken.contains { $0.intersects(padded) }
         }
         var row = 0
         while row < hints.count {
