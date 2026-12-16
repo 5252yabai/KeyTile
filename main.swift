@@ -334,9 +334,9 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             EventHotKeyID(signature:0x4B54494C,id:2),GetApplicationEventTarget(),0,&hintHotKey) != noErr {
             hintShortcut = "단축키 등록 실패"
         }
-        item.button?.image = NSImage(systemSymbolName:"square.grid.3x3",accessibilityDescription:"KeyTile") ?? NSImage(systemSymbolName:"grid",accessibilityDescription:"KeyTile")
+        item.button?.image = NSImage(systemSymbolName:"square.grid.3x3",accessibilityDescription:"yodaka") ?? NSImage(systemSymbolName:"grid",accessibilityDescription:"yodaka")
         menu()
-        print("KeyTile \(shortcut)  \(hintShortcut)")
+        print("yodaka \(shortcut)  \(hintShortcut)")
         fflush(stdout)
     }
     func menu() {
@@ -351,7 +351,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             option.state = n == columns ? .on : .off
         }
         m.addItem(.separator())
-        m.addItem(withTitle:"KeyTile 종료",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        m.addItem(withTitle:"yodaka 종료",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         for entry in m.items where entry.keyEquivalent != "q" { entry.target = self }
         item.menu = m
     }
@@ -490,7 +490,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                         canvas.notice = result.count == scanned.hints.count ? "확대 위치 확인 불가 · 격자 ⌃⌘G" : ""
                     } else {
                         if #available(macOS 14, *) {
-                            canvas.notice = "확대된 본문은 KeyTile 화면 기록 허용 필요"
+                            canvas.notice = "확대된 본문은 yodaka 화면 기록 허용 필요"
                             _ = CGRequestScreenCaptureAccess()
                         } else {
                             canvas.notice = "확대된 본문은 macOS 14 이상에서 지원합니다"
@@ -602,7 +602,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         if capture != nil || canvas.snapshot != nil { resetZoom(); return }
         guard #available(macOS 14, *) else { canvas.notice = "확대는 macOS 14 이상에서 지원합니다"; return }
         guard CGPreflightScreenCaptureAccess() else {
-            canvas.notice = "시스템 설정에서 KeyTile 화면 기록 허용 후 다시 시도하세요"
+            canvas.notice = "시스템 설정에서 yodaka 화면 기록 허용 후 다시 시도하세요"
             _ = CGRequestScreenCaptureAccess()
             return
         }

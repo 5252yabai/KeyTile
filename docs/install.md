@@ -11,7 +11,7 @@ flowchart LR
 
 ## 처음 설치할 때
 
-[릴리스](https://github.com/5252yabai/KeyTile/releases)에서 원하는 버전의 **Source code (zip)** 을 받아 압축을 풉니다. 현재 릴리스는 소스로 제공합니다.
+[최신 소스(zip)](https://github.com/5252yabai/yodaka/archive/refs/heads/main.zip)를 받아 압축을 풉니다. [이전 릴리스](https://github.com/5252yabai/yodaka/releases)는 해당 버전의 설치 안내를 따르세요. 이름 변경 전 버전은 `KeyTile.app`으로 빌드됩니다.
 
 macOS 13 이상과 macOS 14 SDK 이상을 포함한 Xcode 개발 도구가 필요합니다. 터미널에서 소스 폴더로 이동해 서명 인증서를 확인합니다.
 
@@ -25,17 +25,17 @@ security find-identity -v -p codesigning
 ./build.sh
 ```
 
-자체 테스트가 통과하면 앱을 설치합니다. 업데이트할 때는 메뉴 막대에서 기존 KeyTile을 먼저 종료합니다.
+자체 테스트가 통과하면 앱을 설치합니다. 업데이트할 때는 메뉴 막대에서 실행 중인 앱을 먼저 종료합니다. 이전 이름인 KeyTile에서 업데이트한다면 기존 `KeyTile.app`과 `yodaka.app`을 동시에 실행하지 마세요. 기존 설정을 이어 쓰도록 번들 ID를 유지했습니다.
 
 ```sh
 mkdir -p ~/Applications
-ditto build/KeyTile.app ~/Applications/KeyTile.app
-open ~/Applications/KeyTile.app
+ditto build/yodaka.app ~/Applications/yodaka.app
+open ~/Applications/yodaka.app
 ```
 
 ## 권한 확인
 
-시스템 설정 → 개인정보 보호 및 보안에서 설치한 `~/Applications/KeyTile.app`을 허용합니다. 메뉴 막대의 **클릭 권한 설정**에서도 손쉬운 사용 설정을 열 수 있습니다.
+시스템 설정 → 개인정보 보호 및 보안에서 설치한 `~/Applications/yodaka.app`을 허용합니다. 메뉴 막대의 **클릭 권한 설정**에서도 손쉬운 사용 설정을 열 수 있습니다.
 
 | 기능 | 확인할 값 |
 | --- | --- |
@@ -44,7 +44,7 @@ open ~/Applications/KeyTile.app
 | 격자 확대 및 두 손가락으로 확대한 웹 본문 확인 · macOS 14 이상 | `ScreenCapture=true` |
 
 ```sh
-~/Applications/KeyTile.app/Contents/MacOS/KeyTile --permissions
+~/Applications/yodaka.app/Contents/MacOS/yodaka --permissions
 ```
 
 - **허용했는데 클릭이 안 될 때** 이전과 같은 인증서와 설치 경로를 사용했는지 봅니다. 서명을 바꿨다면 권한 목록에서 기존 앱을 제거하고 설치본을 다시 추가합니다.

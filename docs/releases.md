@@ -1,6 +1,6 @@
 # 버전과 릴리스
 
-[버전별 커밋 보기](https://github.com/5252yabai/KeyTile/releases) · [자동 발행 실행 내역](https://github.com/5252yabai/KeyTile/actions/workflows/release.yml)
+[버전별 커밋 보기](https://github.com/5252yabai/yodaka/releases) · [자동 발행 실행 내역](https://github.com/5252yabai/yodaka/actions/workflows/release.yml)
 
 ```mermaid
 flowchart LR

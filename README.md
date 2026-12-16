@@ -1,8 +1,8 @@
-# KeyTile
+# yodaka
 
 macOS 메뉴 막대에서 실행하는 키보드 클릭 도구입니다. 버튼과 링크는 표시된 키로, 캔버스의 한 점은 격자로 선택합니다.
 
-클릭 대상 선택은 **⌃⌘E**입니다. 아래 영상은 변경 전 단축키로 촬영했습니다.
+클릭 대상 선택은 **⌃⌘E**입니다. 아래 영상은 이전 이름인 KeyTile과 당시 단축키로 촬영했습니다.
 
 [![예제 달력에서 S, A로 30일을 클릭하는 실제 녹화](docs/media/date.gif)](docs/media/date.mp4)
 
@@ -13,4 +13,4 @@ macOS 메뉴 막대에서 실행하는 키보드 클릭 도구입니다. 버튼�
 
 **macOS 13 이상** · 소스에서 빌드 · 손쉬운 사용 권한 필요
 
-[설치와 권한](docs/install.md) · [사용법과 단축키](docs/usage.md) · [개발과 테스트](docs/development.md) · [릴리스 방법](docs/releases.md) · [버전별 커밋](https://github.com/5252yabai/KeyTile/releases)
+[설치와 권한](docs/install.md) · [사용법과 단축키](docs/usage.md) · [개발과 테스트](docs/development.md) · [릴리스 방법](docs/releases.md) · [버전별 커밋](https://github.com/5252yabai/yodaka/releases)

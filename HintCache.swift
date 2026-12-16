@@ -16,7 +16,7 @@ struct HintScope: Equatable {
     }
 }
 
-// Keep the gesture gate across KeyTile updates without saving URLs or page content.
+// Keep the gesture gate across yodaka updates without saving URLs or page content.
 // A matching hash only requests verification. It never authorizes a click.
 struct ZoomHistory {
     private(set) var keys: [String]
