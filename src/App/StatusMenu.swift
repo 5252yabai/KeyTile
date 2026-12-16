@@ -90,7 +90,7 @@ final class StatusMenu: NSPanel {
         var body: some View {
             VStack(spacing:1) {
                 ForEach(commands.indices,id:\.self) { i in
-                    if i >= 2 { Divider().padding(.horizontal,7).padding(.vertical,3) }
+                    if i >= commands.count - 2 { Divider().padding(.horizontal,7).padding(.vertical,3) }
                     let selected = selection.index == i
                     Button { choose(i) } label: {
                         HStack(spacing:24) {

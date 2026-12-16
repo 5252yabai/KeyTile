@@ -45,6 +45,7 @@ private struct Fixture {
 @MainActor
 func checkScan() async {
     checkShortcuts()
+    checkScrolling()
     checkTextLinks()
     let fixture = Fixture()
     let canvas = Canvas()

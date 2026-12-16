@@ -266,6 +266,34 @@ extension Controller {
         press(53)
         print("Hints, prefix selection, scoped selection, snap and fallback OK")
         print("Grid, display and panel keys OK")
+        show(screen)
+        let session = ScrollSession()
+        let region = ScrollTarget(scope:HintScope(pid:0,screen:screen.frame,window:element),focus:nil,
+                                  element:element,frame:canvas.bounds,point:.zero,windowBounds:screen.frame)
+        session.targets = [region,region]
+        scrolling = session
+        canvas.scroll = ScrollDisplay(frame:canvas.bounds,count:2)
+        press(38)
+        precondition(session.motion.held == 38)
+        panel.sendEvent(NSEvent.keyEvent(with:.keyUp,location:.zero,modifierFlags:[],timestamp:0,
+                                         windowNumber:panel.windowNumber,context:nil,characters:"j",
+                                         charactersIgnoringModifiers:"j",isARepeat:false,keyCode:38)!)
+        precondition(session.motion.held == nil)
+        press(48)
+        precondition(session.index == 1 && canvas.scroll?.index == 1 && session.movement == nil)
+        press(48,.shift)
+        precondition(session.index == 0)
+        press(125)
+        toggleHints()
+        precondition(scrolling == nil && session.movement == nil && canvas.hintMode && canvas.choices.isEmpty)
+        scrolling = session
+        canvas.hintMode = false
+        toggle()
+        precondition(scrolling == nil && panel.isVisible && !canvas.hintMode)
+        scrolling = session
+        press(53)
+        precondition(!panel.isVisible && scrolling == nil)
+        print("Scroll overlay key release, pane cycling, switching and cancellation OK")
         Task { @MainActor in
             await checkSettingsSelection()
             await checkTextAreaLinks()

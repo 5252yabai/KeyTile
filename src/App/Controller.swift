@@ -14,6 +14,9 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     let panel = Overlay(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let canvas = Canvas()
     var target: NSScreen?
+    var scrolling: ScrollSession?
+    var lastScroll: ContinuousClock.Instant?
+    private var scrollHotKeyDown: UInt32?
     let shortcuts = Shortcuts()
     var shortcut: String { shortcuts.label(.grid) }
     var hintShortcut: String { shortcuts.label(.hints) }
@@ -43,6 +46,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         panel.contentView = canvas
         panel.openSettings = { [weak self] in self?.showSettings() }
         panel.handle = { [weak self] in self?.key($0) }
+        panel.releaseKey = { [weak self] code in
+            guard let session = self?.scrolling, session.motion.held == code else { return }
+            if session.motion.repeating { session.stop() }
+            else { session.motion.release(code) }
+        }
         if checking { check(); return }
         if CommandLine.arguments.contains("--permissions") {
             print("Accessibility=\(AXIsProcessTrusted()) PostEvent=\(CGPreflightPostEventAccess()) ScreenCapture=\(CGPreflightScreenCaptureAccess())")
@@ -55,6 +63,8 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         NSEvent.addGlobalMonitorForEvents(matching:[.flagsChanged,.scrollWheel,.magnify,.smartMagnify,.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] event in
             guard let self else { return }
+            if event.type == .scrollWheel,
+               event.cgEvent?.getIntegerValueField(.eventSourceUserData) == ScrollSession.marker { return }
             if event.type == .flagsChanged {
                 if self.shortcuts.shouldPreload(event.modifierFlags) {
                     self.prepareHints()
@@ -71,27 +81,38 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 }
             }
         }
-        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        var specs = [kEventHotKeyPressed,kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass:OSType(kEventClassKeyboard),eventKind:UInt32($0))
+        }
         let status = InstallEventHandler(GetApplicationEventTarget(), { _,event,context in
             var hotKeyID = EventHotKeyID()
             guard let context, let event,
                   GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),
                                     nil,MemoryLayout<EventHotKeyID>.size,nil,&hotKeyID) == noErr,
                   hotKeyID.signature == Shortcut.signature else { return OSStatus(eventNotHandledErr) }
-            Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue().handleShortcut(hotKeyID.id)
+            let controller = Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue()
+            if GetEventKind(event) == kEventHotKeyReleased {
+                if controller.scrollHotKeyDown == hotKeyID.id { controller.scrollHotKeyDown = nil }
+            } else {
+                controller.handleShortcut(hotKeyID.id)
+            }
             return noErr
-        },1,&spec,Unmanaged.passUnretained(self).toOpaque(),nil)
+        },2,&specs,Unmanaged.passUnretained(self).toOpaque(),nil)
         if status == noErr { shortcuts.start() }
         else { shortcuts.start(register:{ _ in nil }) }
         configureMenus()
-        print("yodaka \(shortcut)  \(hintShortcut)")
+        print("yodaka \(shortcut)  \(hintShortcut)  \(shortcuts.label(.scroll))")
         fflush(stdout)
     }
     func handleShortcut(_ id: UInt32) {
         guard let action = shortcuts.action(for:id) else { return }
         // Carbon delivers our own registered combinations before the local key monitor.
         if shortcuts.recording != nil && settingsWindow?.isKeyWindow == true {
-            shortcuts.receive(shortcuts[action])
+            if let key = shortcuts[action] { shortcuts.receive(key) }
+        } else if action == .scroll {
+            guard scrollHotKeyDown != id else { return }
+            scrollHotKeyDown = id
+            toggleScroll()
         } else {
             toggleMode(hints:action == .hints)
         }
@@ -107,6 +128,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     }
     func invalidateScreen() {
         invalidateHints()
+        if scrolling != nil { panel.orderOut(nil); return }
         guard panel.isVisible, canvas.loading || textLinks != nil || linkScan != nil else { return }
         if canvas.hintMode {
             panel.orderOut(nil)
@@ -121,6 +143,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         cache.invalidate()
     }
     func prepareHints() {
+        if let lastScroll, ContinuousClock.now - lastScroll < .milliseconds(180) { return }
         guard !panel.isVisible, AXIsProcessTrusted(), let screen = NSScreen.main,
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != getpid() else { return }
         let frame = CGRect(origin:quartzPoint(.zero,screen:screen),size:screen.frame.size)
@@ -139,7 +162,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     @objc func toggleHints() { toggleMode(hints:true) }
     func toggleMode(hints: Bool) {
         statusMenu?.orderOut(nil)
-        if panel.isVisible && canvas.hintMode == hints { panel.orderOut(nil); return }
+        if panel.isVisible && scrolling == nil && canvas.hintMode == hints { panel.orderOut(nil); return }
         if let screen = panel.isVisible ? target : NSScreen.main { show(screen,hints:hints) }
     }
     private func clearLinks() {
@@ -150,6 +173,9 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         selectingLink = false
     }
     func clearSelection() {
+        scrolling?.stop()
+        scrolling = nil
+        canvas.scroll = nil
         clearLinks()
         scan?.cancel()
         scan = nil
@@ -185,6 +211,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         let frame = CGRect(origin:quartzPoint(.zero,screen:screen),size:screen.frame.size)
         canvas.loading = true
         scan = Task { @MainActor [self] in
+            // A browser can settle on a snap point after the final wheel event.
+            if let lastScroll, ContinuousClock.now < lastScroll + .milliseconds(180) {
+                try? await ContinuousClock().sleep(until:lastScroll + .milliseconds(180))
+                guard !Task.isCancelled else { return }
+            }
             let scope = await HintScope.current(pid:pid,screen:frame)
             guard !Task.isCancelled else { return }
             var result = [Hint]()
@@ -412,6 +443,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     }
     func key(_ event: NSEvent) {
         guard let screen = target else { return }
+        if let scrolling { scrollKey(event,session:scrolling); return }
         let code = event.keyCode
         if event.isARepeat && !(123...126).contains(code) { return }
         if canvas.hintMode && code != 53 && code != 48 { hintKey(event,screen:screen); return }

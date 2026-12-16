@@ -29,6 +29,8 @@ struct SettingsView: View {
                 shortcut(.hints,symbol:"cursorarrow.click")
                 Divider().padding(.leading,42)
                 shortcut(.grid,symbol:"square.grid.3x3")
+                Divider().padding(.leading,42)
+                shortcut(.scroll,symbol:"arrow.up.arrow.down")
             }
             Group {
                 if let error = shortcuts.error {
@@ -36,7 +38,7 @@ struct SettingsView: View {
                 } else if shortcuts.recording != nil {
                     Text("새 단축키를 누르세요. Esc로 취소합니다.")
                 } else {
-                    Text("아이콘 없이 설정 열기  \(shortcuts[.grid].label)  →  ⌘,")
+                    Text("아이콘 없이 설정 열기  \(shortcuts.label(.grid))  →  ⌘,")
                 }
             }
             .font(.callout).foregroundStyle(.secondary)
@@ -45,7 +47,7 @@ struct SettingsView: View {
 
             Text("권한").font(.headline).padding(.top,16).padding(.bottom,8)
             group {
-                permission("손쉬운 사용","클릭 대상 찾기 및 선택",symbol:"accessibility",allowed:canClick,
+                permission("손쉬운 사용","클릭 대상 선택 및 스크롤",symbol:"accessibility",allowed:canClick,
                            action:openAccessibility)
                 if #available(macOS 14, *) {
                     Divider().padding(.leading,42)
@@ -95,14 +97,20 @@ struct SettingsView: View {
             Image(systemName:symbol).frame(width:20).foregroundStyle(.secondary)
             Text(action.title)
             Spacer()
+            if action == .scroll && shortcuts[action] != nil && !recording {
+                Button { shortcuts.disableScroll() } label: {
+                    Image(systemName:"xmark.circle.fill").foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain).accessibilityLabel("스크롤 단축키 해제").help("스크롤 단축키 해제")
+            }
             Button { shortcuts.record(action) } label: {
-                Text(recording ? "키 입력…" : shortcuts[action].label)
+                Text(recording ? "키 입력…" : (shortcuts[action]?.label ?? "미지정"))
                     .fontWeight(.medium).frame(minWidth:80)
             }
             .buttonStyle(.bordered)
             .overlay(RoundedRectangle(cornerRadius:6).stroke(recording ? Color.accentColor : .clear,lineWidth:2))
             .accessibilityLabel("\(action.title) 단축키")
-            .accessibilityValue(recording ? "키 입력 대기 중" : shortcuts[action].label)
+            .accessibilityValue(recording ? "키 입력 대기 중" : (shortcuts[action]?.label ?? "미지정"))
             .help("클릭한 뒤 새 단축키를 누르세요")
         }
         .padding(.horizontal,12).frame(height:40)

@@ -2,10 +2,21 @@ import AppKit
 import Carbon
 
 enum ShortcutAction: String, CaseIterable {
-    case hints, grid
-    var title: String { self == .hints ? "클릭 대상 선택" : "영역 선택" }
+    case hints, grid, scroll
+    var title: String {
+        switch self {
+        case .hints: "클릭 대상 선택"
+        case .grid: "영역 선택"
+        case .scroll: "스크롤"
+        }
+    }
     var standard: Shortcut {
-        Shortcut(code:UInt16(self == .hints ? kVK_ANSI_E : kVK_ANSI_G),flags:[.control,.command])
+        let code: Int = switch self {
+        case .hints: kVK_ANSI_E
+        case .grid: kVK_ANSI_G
+        case .scroll: kVK_ANSI_J
+        }
+        return Shortcut(code:UInt16(code),flags:[.control,.command])
     }
 }
 
@@ -21,7 +32,7 @@ struct Shortcut: Hashable {
     }
 
     // Modifier bits start above the 16-bit physical key code. A registration
-    // follows the combination even when restoring both actions at once.
+    // follows the combination even when restoring all actions at once.
     var id: UInt32 { UInt32(flags.rawValue) | UInt32(code) }
 
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
@@ -94,11 +105,17 @@ final class Shortcuts: ObservableObject {
         self.defaults = defaults
         guard let saved = defaults.dictionary(forKey:storageKey) else { return }
         var loaded = Self.standard
-        for action in ShortcutAction.allCases {
+        for action in [ShortcutAction.hints,.grid] {
             guard let id = saved[action.rawValue] as? UInt32, let key = Shortcut(saved:id) else { return }
             loaded[action] = key
         }
-        if loaded[.hints] != loaded[.grid] { bindings = loaded }
+        guard loaded[.hints] != loaded[.grid] else { return }
+        // Older preferences have only two keys. A saved zero explicitly disables scrolling.
+        if let id = saved["scroll"] as? UInt32 { loaded[.scroll] = Shortcut(saved:id) }
+        if loaded[.scroll] == loaded[.hints] || loaded[.scroll] == loaded[.grid] {
+            loaded[.scroll] = nil
+        }
+        bindings = loaded
     }
 
     func start(register: @escaping Register = Shortcut.register) {
@@ -107,14 +124,21 @@ final class Shortcuts: ObservableObject {
         reportUnavailable()
     }
 
-    subscript(_ action: ShortcutAction) -> Shortcut { bindings[action]! }
+    subscript(_ action: ShortcutAction) -> Shortcut? { bindings[action] }
+
+    func disableScroll() {
+        var next = bindings
+        next[.scroll] = nil
+        apply(next,actions:[])
+    }
 
     func label(_ action: ShortcutAction) -> String {
-        register != nil && releases[self[action]] == nil ? "등록 실패" : self[action].label
+        guard let key = bindings[action] else { return "미지정" }
+        return register != nil && releases[key] == nil ? "등록 실패" : key.label
     }
 
     func shouldPreload(_ flags: NSEvent.ModifierFlags) -> Bool {
-        let key = self[.hints]
+        guard let key = bindings[.hints] else { return false }
         return key.flags.rawValue.nonzeroBitCount >= 2 && key.flags == flags.intersection(Shortcut.mask)
             && releases[key] != nil
     }
@@ -152,7 +176,7 @@ final class Shortcuts: ObservableObject {
 
     private func apply(_ next: [ShortcutAction:Shortcut], actions: [ShortcutAction]) {
         guard let register else { error = "단축키를 등록할 수 없습니다."; return }
-        // Reserve all new keys first so a failed reset leaves both old keys working.
+        // Reserve all new keys first so a failed reset leaves the old keys working.
         var acquired: [Shortcut:() -> Void] = [:]
         for action in actions {
             let key = next[action]!
@@ -169,7 +193,9 @@ final class Shortcuts: ObservableObject {
         }
         releases.merge(acquired) { _, new in new }
         bindings = next
-        defaults.set(Dictionary(uniqueKeysWithValues:next.map { ($0.key.rawValue,$0.value.id) }),forKey:storageKey)
+        var saved = Dictionary(uniqueKeysWithValues:next.map { ($0.key.rawValue,$0.value.id) })
+        if next[.scroll] == nil { saved["scroll"] = 0 }
+        defaults.set(saved,forKey:storageKey)
         record(nil)
         onChange?()
     }

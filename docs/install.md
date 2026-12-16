@@ -39,8 +39,8 @@ open ~/Applications/yodaka.app
 
 | 기능 | 확인할 값 |
 | --- | --- |
-| 클릭 대상 찾기 | `Accessibility=true` |
-| 마우스 클릭 보내기 | `PostEvent=true` |
+| 클릭 대상과 스크롤 영역 찾기 | `Accessibility=true` |
+| 마우스 클릭과 스크롤 보내기 | `PostEvent=true` |
 | 격자 확대 및 두 손가락으로 확대한 웹 본문 확인 · macOS 14 이상 | `ScreenCapture=true` |
 
 ```sh

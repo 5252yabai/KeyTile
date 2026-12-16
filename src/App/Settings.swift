@@ -83,6 +83,7 @@ extension Controller {
         statusMenu = StatusMenu(commands:[
             .init(title:ShortcutAction.hints.title,shortcut:hintShortcut) { [weak self] in self?.toggleHints() },
             .init(title:ShortcutAction.grid.title,shortcut:shortcut) { [weak self] in self?.toggle() },
+            .init(title:ShortcutAction.scroll.title,shortcut:shortcuts.label(.scroll)) { [weak self] in self?.toggleScroll() },
             .init(title:"설정…",shortcut:"⌘,") { [weak self] in self?.showSettings() },
             .init(title:"yodaka 종료",shortcut:"⌘Q") { NSApp.terminate(nil) }
         ])

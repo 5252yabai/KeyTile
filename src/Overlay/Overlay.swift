@@ -15,6 +15,8 @@ final class Overlay: NSPanel {
     }
     var handle: ((NSEvent) -> Void)?
     override func keyDown(with event: NSEvent) { handle?(event) }
+    var releaseKey: ((UInt16) -> Void)?
+    override func keyUp(with event: NSEvent) { releaseKey?(event.keyCode) }
     var onHide: (() -> Void)?
     override func orderOut(_ sender: Any?) {
         onHide?()
@@ -72,6 +74,13 @@ private struct Badge: Hashable {
     }
 }
 
+struct ScrollDisplay {
+    var frame: CGRect?
+    var point: CGPoint?
+    var index = 0
+    var count = 0
+}
+
 final class Canvas: NSView {
     override var isFlipped: Bool { true }
     private let guideContent = HintGuideView()
@@ -106,6 +115,7 @@ final class Canvas: NSView {
     private var displayedScope: HintScope?
     private var assigned = [String]()
     var hints = [Hint]() { didSet { displayedScope = nil; assigned = []; updateHints() } }
+    var scroll: ScrollDisplay? { didSet { updateHints() } }
     var hintMode = false { didSet { updateHints() } }
     var prefix = "" { didSet { needsDisplay = true } }
     var hover = false { didSet { updateHints() } }
@@ -196,7 +206,35 @@ final class Canvas: NSView {
         badge.stroke()
         s.draw(in:box,withAttributes:attrs)
     }
+    private func drawScroll(_ scroll: ScrollDisplay) {
+        if let frame = scroll.frame {
+            let outline = NSBezierPath(roundedRect:frame.insetBy(dx:2,dy:2),xRadius:7,yRadius:7)
+            NSColor.black.withAlphaComponent(0.65).setStroke()
+            outline.lineWidth = 3
+            outline.stroke()
+            gold.setStroke()
+            outline.lineWidth = 1.5
+            outline.stroke()
+        }
+        var items: [(String,String)]
+        if !notice.isEmpty {
+            items = [("",notice)]
+        } else {
+            let title = scroll.count > 1 ? "스크롤 \(scroll.index+1)/\(scroll.count)" : "스크롤"
+            items = [("",title),("J","↓"),("K","↑")]
+            if scroll.count > 1 { items.append(("Tab","영역 변경")) }
+            if scroll.frame != nil { items.append(("D U","반 화면")) }
+            items.append(("⇧","빠르게"))
+        }
+        items.append(("Esc","닫기"))
+        let guide = ShortcutGuide(items)
+        let y = (scroll.point?.y ?? 0) > bounds.height-75 ? 40 : bounds.height-guide.size.height-20
+        guide.draw(in:CGRect(origin:CGPoint(x:bounds.midX-guide.size.width/2,y:y),size:guide.size))
+        if let point = scroll.point { drawCrosshair(point) }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        if let scroll { drawScroll(scroll); return }
         if hintMode { drawHints(); return }
         var display = grid
         let region = grid.rect
@@ -255,15 +293,7 @@ final class Canvas: NSView {
             NSColor.black.setStroke(); ring.lineWidth = 3; ring.stroke()
             gold.setStroke(); ring.lineWidth = 1.5; ring.stroke()
         }
-        let aim = NSBezierPath()
-        for d in [-1.0,1.0] {
-            aim.move(to:CGPoint(x:p.x+3*d,y:p.y)); aim.line(to:CGPoint(x:p.x+11*d,y:p.y))
-            aim.move(to:CGPoint(x:p.x,y:p.y+3*d)); aim.line(to:CGPoint(x:p.x,y:p.y+11*d))
-        }
-        aim.lineWidth = 4
-        NSColor.black.setStroke(); aim.stroke()
-        aim.lineWidth = 2
-        gold.setStroke(); aim.stroke()
+        drawCrosshair(p)
         var shortcuts = [(String,String)]()
         if !notice.isEmpty {
             shortcuts.append(("",notice))
@@ -280,5 +310,17 @@ final class Canvas: NSView {
         let guide = ShortcutGuide(shortcuts)
         guide.draw(in:CGRect(origin:CGPoint(x:bounds.midX-guide.size.width/2,
                                             y:p.y < 65 ? bounds.height-guide.size.height-12 : 16),size:guide.size))
+    }
+
+    private func drawCrosshair(_ p: CGPoint) {
+        let aim = NSBezierPath()
+        for d in [-1.0,1.0] {
+            aim.move(to:CGPoint(x:p.x+3*d,y:p.y)); aim.line(to:CGPoint(x:p.x+11*d,y:p.y))
+            aim.move(to:CGPoint(x:p.x,y:p.y+3*d)); aim.line(to:CGPoint(x:p.x,y:p.y+11*d))
+        }
+        aim.lineWidth = 4
+        NSColor.black.setStroke(); aim.stroke()
+        aim.lineWidth = 2
+        gold.setStroke(); aim.stroke()
     }
 }
