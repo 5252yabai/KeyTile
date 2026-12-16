@@ -5,6 +5,14 @@ private let gold = NSColor(srgbRed:1,green:0.84,blue:0.24,alpha:1)
 final class Overlay: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    var openSettings: (() -> Void)?
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.keyCode == 43, event.modifierFlags.intersection([.command,.control,.option,.shift]) == .command {
+            openSettings?()
+            return true
+        }
+        return super.performKeyEquivalent(with:event)
+    }
     var handle: ((NSEvent) -> Void)?
     override func keyDown(with event: NSEvent) { handle?(event) }
     var onHide: (() -> Void)?
@@ -91,7 +99,7 @@ final class Canvas: NSView {
         needsDisplay = true
     }
 
-    var grid = Grid(bounds:.zero, columns:4) { didSet { updateHints() } }
+    var grid = Grid(bounds:.zero) { didSet { updateHints() } }
     var snapshot: NSImage? { didSet { needsDisplay = true } }
     var notice = "" { didSet { updateHints() } }
     private var labels = HintLabels()

@@ -7,7 +7,10 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
 }
 
 @MainActor final class Controller: NSObject, NSApplicationDelegate {
-    let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
+    let icons = IconSettings()
+    var item: NSStatusItem?
+    var statusMenu: StatusMenu?
+    var settingsWindow: NSWindow?
     let panel = Overlay(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let canvas = Canvas()
     var target: NSScreen?
@@ -20,13 +23,11 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     var scan: Task<Void,Never>?
     var hintScope: HintScope?
     var webStartup: (pid: pid_t, start: ContinuousClock.Instant)?
-    var columns = UserDefaults.standard.integer(forKey:"columns")
     var capture: Task<Void,Never>?
     var checkedPoint: CGPoint?
     let checking = CommandLine.arguments.contains("--check")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if !(3...5).contains(columns) { columns = 4 }
         panel.animationBehavior = .none
         panel.onHide = { [weak self] in self?.clearSelection() }
         panel.isOpaque = false
@@ -37,11 +38,8 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.contentView = canvas
+        panel.openSettings = { [weak self] in self?.showSettings() }
         panel.handle = { [weak self] in self?.key($0) }
-        let bird = NSImage(named:"YodakaTemplate")
-        bird?.isTemplate = true
-        bird?.accessibilityDescription = "yodaka"
-        item.button?.image = bird ?? NSImage(systemSymbolName:"square.grid.3x3",accessibilityDescription:"yodaka")
         if checking { check(); return }
         if CommandLine.arguments.contains("--permissions") {
             print("Accessibility=\(AXIsProcessTrusted()) PostEvent=\(CGPreflightPostEventAccess()) ScreenCapture=\(CGPreflightScreenCaptureAccess())")
@@ -50,6 +48,8 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         }
         NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(applicationSwitched(_:)),
             name:NSWorkspace.didActivateApplicationNotification,object:nil)
+        NSWorkspace.shared.notificationCenter.addObserver(self,selector:#selector(applicationSwitched(_:)),
+            name:NSWorkspace.activeSpaceDidChangeNotification,object:nil)
         NSEvent.addGlobalMonitorForEvents(matching:[.flagsChanged,.scrollWheel,.magnify,.smartMagnify,.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] event in
             guard let self else { return }
             if event.type == .flagsChanged {
@@ -57,6 +57,9 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                     self.prepareHints()
                 }
             } else {
+                if self.statusMenu?.isVisible == true && [.leftMouseDown,.rightMouseDown,.otherMouseDown].contains(event.type) {
+                    self.statusMenu?.orderOut(nil)
+                }
                 self.invalidateScreen()
                 if event.type == .smartMagnify || event.type == .magnify,
                    let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
@@ -83,36 +86,18 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             EventHotKeyID(signature:0x4B54494C,id:2),GetApplicationEventTarget(),0,&hintHotKey) != noErr {
             hintShortcut = "단축키 등록 실패"
         }
-        menu()
+        configureMenus()
         print("yodaka \(shortcut)  \(hintShortcut)")
         fflush(stdout)
-    }
-    func menu() {
-        let m = NSMenu()
-        m.addItem(withTitle:"영역 선택    \(shortcut)",action:#selector(toggle),keyEquivalent:"")
-        m.addItem(withTitle:"클릭 대상 선택    \(hintShortcut)",action:#selector(toggleHints),keyEquivalent:"")
-        m.addItem(withTitle:"클릭 권한 설정…",action:#selector(permission),keyEquivalent:"")
-        m.addItem(.separator())
-        for n in 3...5 {
-            let option = m.addItem(withTitle:"세부 영역  \(n) × 3    " + String(rows[0].prefix(n)),action:#selector(layout(_:)),keyEquivalent:"")
-            option.tag = n
-            option.state = n == columns ? .on : .off
-        }
-        m.addItem(.separator())
-        m.addItem(withTitle:"yodaka 종료",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
-        for entry in m.items where entry.keyEquivalent != "q" { entry.target = self }
-        item.menu = m
-    }
-    @objc func layout(_ sender: NSMenuItem) {
-        columns = sender.tag
-        UserDefaults.standard.set(columns,forKey:"columns")
-        menu()
     }
     @objc func permission() {
         if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
-    @objc func applicationSwitched(_ notification: Notification) { invalidateScreen() }
+    @objc func applicationSwitched(_ notification: Notification) {
+        statusMenu?.orderOut(nil)
+        invalidateScreen()
+    }
     func invalidateScreen() {
         invalidateHints()
         guard panel.isVisible, canvas.loading else { return }
@@ -146,6 +131,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     @objc func toggle() { toggleMode(hints:false) }
     @objc func toggleHints() { toggleMode(hints:true) }
     func toggleMode(hints: Bool) {
+        statusMenu?.orderOut(nil)
         if panel.isVisible && canvas.hintMode == hints { panel.orderOut(nil); return }
         if let screen = panel.isVisible ? target : NSScreen.main { show(screen,hints:hints) }
     }
@@ -164,13 +150,21 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         clearSelection()
         target = screen
         panel.setFrame(screen.frame,display:false,animate:false)
-        canvas.grid = Grid(bounds:CGRect(origin:.zero,size:screen.frame.size),columns:columns)
+        canvas.grid = Grid(bounds:CGRect(origin:.zero,size:screen.frame.size))
         canvas.hintMode = hints
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         panel.makeKeyAndOrderFront(nil)
-        guard !checking else { return }
-        guard AXIsProcessTrusted(), let pid, pid != getpid() else {
-            if hints { fallback("손쉬운 사용 권한과 활성 창을 확인하세요") }
+        let local = pid == getpid() && settingsWindow?.isMainWindow == true
+        guard !checking || local else { return }
+        guard let pid, pid != getpid() || local else {
+            if hints { fallback("클릭할 창을 먼저 선택하세요") }
+            return
+        }
+        if local {
+            // Our own window doesn't have a cache observer for moves or resizes.
+            cache.invalidate()
+        } else if !AXIsProcessTrusted() {
+            if hints { fallback("손쉬운 사용 권한을 허용하세요") }
             return
         }
         let frame = CGRect(origin:quartzPoint(.zero,screen:screen),size:screen.frame.size)
@@ -367,11 +361,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 canvas.notice = "이 영역에 대상이 없어요"
             }
         case 51: _ = canvas.grid.history.popLast()
-        case 18,19,20:
-            let option = NSMenuItem()
-            option.tag = Int(code)-15
-            layout(option)
-            canvas.grid.columns = columns
         case 123: canvas.grid.move(-step,0)
         case 124: canvas.grid.move(step,0)
         case 125: canvas.grid.move(0,step)

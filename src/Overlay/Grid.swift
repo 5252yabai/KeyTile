@@ -9,12 +9,11 @@ let codes: [[UInt16]] = [
 
 struct Grid {
     var bounds: CGRect
-    var columns: Int
     var history: [CGRect] = []
     var rect: CGRect { history.last ?? bounds }
     var center: CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
     var divisible: Bool { rect.width >= CGFloat(count) && rect.height >= 3 }
-    var count: Int { history.isEmpty ? rows[0].count : columns }
+    var count: Int { history.isEmpty ? rows[0].count : 4 }
     func cell(_ row: Int, _ col: Int) -> CGRect {
         let w = rect.width / CGFloat(count), h = rect.height / 3
         return CGRect(x: rect.minX + CGFloat(col)*w, y: rect.minY + CGFloat(row)*h, width: w, height: h)

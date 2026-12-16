@@ -46,7 +46,7 @@ private struct Fixture {
 func checkScan() async {
     let fixture = Fixture()
     let canvas = Canvas()
-    canvas.grid = Grid(bounds:CGRect(origin:.zero,size:fixture.scope.screen.size),columns:4)
+    canvas.grid = Grid(bounds:CGRect(origin:.zero,size:fixture.scope.screen.size))
     let clock = ContinuousClock()
     let start = clock.now
     var began = [AXUIElement:ContinuousClock.Instant]()

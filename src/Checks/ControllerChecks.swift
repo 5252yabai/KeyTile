@@ -3,22 +3,20 @@ import AppKit
 extension Controller {
     func check() {
         precondition(NSImage(named:"YodakaTemplate")?.size == NSSize(width:18,height:18))
-        precondition(item.button?.image?.isTemplate == true)
-        for n in 3...5 {
-            var g = Grid(bounds:CGRect(x:0,y:0,width:1920,height:1080),columns:n)
-            for (r, last) in [35,41,44].enumerated() {
-                precondition(g.select(UInt16(last)))
-                precondition(abs(g.rect.maxX - 1920) < 0.001 && g.rect.minY == CGFloat(r*360))
-                precondition(g.count == n)
-                g.history.removeAll()
-            }
-            g.select(44)
-            precondition(g.rect.maxX == 1920 && g.rect.maxY == 1080)
-            g.select(12)
-            precondition(g.rect.minY == 720 && g.rect.height == 120)
-            g.move(5000,-5000)
-            precondition(g.center == CGPoint(x:1919,y:0))
+        checkSettings()
+        var g = Grid(bounds:CGRect(x:0,y:0,width:1920,height:1080))
+        for (r, last) in [35,41,44].enumerated() {
+            precondition(g.select(UInt16(last)))
+            precondition(abs(g.rect.maxX - 1920) < 0.001 && g.rect.minY == CGFloat(r*360))
+            precondition(g.count == 4)
+            g.history.removeAll()
         }
+        g.select(44)
+        precondition(g.rect.maxX == 1920 && g.rect.maxY == 1080)
+        g.select(12)
+        precondition(g.rect.minY == 720 && g.rect.height == 120 && g.rect.width == 48)
+        g.move(5000,-5000)
+        precondition(g.center == CGPoint(x:1919,y:0))
         let screen = NSScreen.screens[0]
         show(screen)
         precondition(panel.isKeyWindow && panel.isVisible && panel.isOnActiveSpace && canvas.bounds == canvas.grid.bounds)
@@ -27,13 +25,18 @@ extension Controller {
             panel.sendEvent(NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:panel.windowNumber,context:nil,characters:code == 36 ? "\r" : "",charactersIgnoringModifiers:code == 36 ? "\r" : "",isARepeat:false,keyCode:code)!)
         }
         press(46)
-        precondition(canvas.grid.history == [Grid(bounds:canvas.bounds,columns:columns).cell(2,6)])
+        precondition(canvas.grid.history == [Grid(bounds:canvas.bounds).cell(2,6)])
         press(51)
         precondition(canvas.grid.count == 10)
         precondition(rows.allSatisfy { $0.count == 10 } && Set(codes.flatMap { $0 }).count == 30)
         for code: UInt16 in [33,30,39] { press(code) }
         precondition(canvas.grid.history.isEmpty)
-        press(12); press(1)
+        press(12)
+        for code: UInt16 in [18,19,20] {
+            press(code)
+            precondition(canvas.grid.count == 4 && canvas.grid.history.count == 1)
+        }
+        press(1)
         precondition(canvas.grid.history.count == 2)
         press(51)
         precondition(canvas.grid.history.count == 1)
@@ -250,6 +253,9 @@ extension Controller {
         press(53)
         print("Hints, prefix selection, scoped selection, snap and fallback OK")
         print("Grid, display and panel keys OK")
-        NSApp.terminate(nil)
+        Task { @MainActor in
+            await checkSettingsSelection()
+            NSApp.terminate(nil)
+        }
     }
 }

@@ -7,6 +7,7 @@ struct Hint {
     var webRole: String? = nil
     var isTab = false
     var isPressGroup = false
+    var isLocal = false
     var tabBar: AXUIElement?
     var webArea: AXUIElement?
     var identifier: String?
@@ -23,7 +24,7 @@ struct Hint {
         Identity(element:element,webArea:webArea,identifier:identifier,role:webRole,title:title)
     }
 
-    var usesPress: Bool { isTab || isPressGroup || tabBar != nil || proof?.icon == true }
+    var usesPress: Bool { isLocal || isTab || isPressGroup || tabBar != nil || proof?.icon == true }
     var isIconCandidate: Bool {
         guard !title.isEmpty else { return false }
         switch webRole {
@@ -293,7 +294,8 @@ struct Hint {
     static func focusedWindow(_ pid: pid_t) -> AXUIElement? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app,0.12)
-        return related(app,kAXFocusedWindowAttribute)
+        // The nonactivating overlay takes key focus but never becomes the main window.
+        return related(app,pid == getpid() ? kAXMainWindowAttribute : kAXFocusedWindowAttribute)
     }
 
     private static let treeKeys = [kAXRoleAttribute,kAXChildrenAttribute] as CFArray
@@ -455,7 +457,7 @@ struct Hint {
             let tab = !inWeb && role == kAXRadioButtonRole &&
                 attribute(e,kAXSubroleAttribute) as? String == "AXTabButton"
             return Hint(element:e,frame:frame.offsetBy(dx:-screen.minX,dy:-screen.minY),title:title,
-                        webRole:semantic ? role : nil,isTab:tab,isPressGroup:role == kAXGroupRole,
+                        webRole:semantic ? role : nil,isTab:tab,isPressGroup:role == kAXGroupRole,isLocal:scope.pid == getpid(),
                         tabBar:!inWeb && role == kAXButtonRole ? tabBarContainer(e) : nil,
                         webArea:webArea,identifier:fields[6] as? String)
         },probe:{ hint in

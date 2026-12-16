@@ -25,7 +25,7 @@ security find-identity -v -p codesigning
 ./build.sh
 ```
 
-자체 테스트가 통과하면 앱을 설치합니다. 업데이트할 때는 메뉴 막대에서 실행 중인 앱을 먼저 종료합니다. 이전 이름인 KeyTile에서 업데이트한다면 기존 `KeyTile.app`과 `yodaka.app`을 동시에 실행하지 마세요. 기존 설정을 이어 쓰도록 번들 ID를 유지했습니다.
+자체 테스트가 통과하면 앱을 설치합니다. 업데이트할 때는 실행 중인 앱을 먼저 종료합니다. 아이콘을 모두 숨겼다면 [설정](usage.md#settings)을 열고 `⌘Q`를 누르세요. 이전 이름인 KeyTile에서 업데이트한다면 기존 `KeyTile.app`과 `yodaka.app`을 동시에 실행하지 마세요. 기존 설정을 이어 쓰도록 번들 ID를 유지했습니다.
 
 ```sh
 mkdir -p ~/Applications
@@ -35,7 +35,7 @@ open ~/Applications/yodaka.app
 
 ## 권한 확인
 
-시스템 설정 → 개인정보 보호 및 보안에서 설치한 `~/Applications/yodaka.app`을 허용합니다. 메뉴 막대의 **클릭 권한 설정**에서도 손쉬운 사용 설정을 열 수 있습니다.
+시스템 설정 → 개인정보 보호 및 보안에서 설치한 `~/Applications/yodaka.app`을 허용합니다. yodaka [설정](usage.md#settings)의 **권한**에서 각 항목을 눌러 시스템 설정을 열 수 있습니다.
 
 | 기능 | 확인할 값 |
 | --- | --- |

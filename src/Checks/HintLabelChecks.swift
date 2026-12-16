@@ -4,7 +4,7 @@ import AppKit
 func checkHintLabels() {
     let canvas = Canvas()
     let screen = CGRect(x:0,y:0,width:1200,height:800)
-    canvas.grid = Grid(bounds:screen,columns:4)
+    canvas.grid = Grid(bounds:screen)
     let window = AXUIElementCreateApplication(getpid())
     let scope = HintScope(pid:getpid(),screen:screen,window:window,document:"first")
     var tab = scope
