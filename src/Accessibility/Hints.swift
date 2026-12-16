@@ -12,6 +12,7 @@ struct Hint {
     var webArea: AXUIElement?
     var identifier: String?
     var proof: ZoomProof?
+    var textLink: TextLink?
 
     struct Identity: Hashable {
         let element: AXUIElement
@@ -45,12 +46,12 @@ struct Hint {
         return String([alphabet[index / n],alphabet[index % n]])
     }
 
-    private static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
+    static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         return AXUIElementCopyAttributeValue(e,name as CFString,&value) == .success ? value : nil
     }
 
-    private static func related(_ e: AXUIElement, _ name: String) -> AXUIElement? {
+    static func related(_ e: AXUIElement, _ name: String) -> AXUIElement? {
         guard let v = attribute(e,name), CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
         return (v as! AXUIElement)
     }
@@ -90,7 +91,17 @@ struct Hint {
         return related(strip,kAXParentAttribute)
     }
 
-    private static func bounds(_ element: AXUIElement) -> CGRect? {
+    static func rangeBounds(_ element: AXUIElement, _ range: CFRange) -> CGRect? {
+        var range = range, value: CFTypeRef?, rect = CGRect.zero
+        guard let param = AXValueCreate(.cfRange,&range),
+              AXUIElementCopyParameterizedAttributeValue(element,kAXBoundsForRangeParameterizedAttribute as CFString,
+                                                          param,&value) == .success,
+              let value, CFGetTypeID(value) == AXValueGetTypeID(),
+              AXValueGetValue(value as! AXValue,.cgRect,&rect), !rect.isEmpty else { return nil }
+        return rect
+    }
+
+    static func bounds(_ element: AXUIElement) -> CGRect? {
         guard let v = attribute(element,kAXPositionAttribute), CFGetTypeID(v) == AXValueGetTypeID(),
               let z = attribute(element,kAXSizeAttribute), CFGetTypeID(z) == AXValueGetTypeID() else { return nil }
         var origin = CGPoint.zero, size = CGSize.zero
@@ -399,6 +410,11 @@ struct Hint {
     }
 
     static func scan(_ scope: HintScope, pinched: Set<CFHashCode> = [], preview: @MainActor ([Hint]) -> Void) async -> HintScan? {
+        await scan(scope,pinched:pinched,isolation:scope.axIsolation,preview:preview)
+    }
+
+    private static func scan(_ scope: HintScope, pinched: Set<CFHashCode>, isolation: isolated (any Actor)?,
+                             preview: @MainActor ([Hint]) -> Void) async -> HintScan? {
         var zoomed = [AXUIElement:ZoomPage]()
         let window = scope.window, screen = scope.screen
         let initialFrame = bounds(window)
@@ -407,7 +423,7 @@ struct Hint {
         let attributes = [kAXEnabledAttribute,kAXPositionAttribute,kAXSizeAttribute,
                           kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute,kAXIdentifierAttribute] as CFArray
         let priority = webPreview(scope,frame:initialFrame,pinched:pinched)
-        let found = await collect(scope,priority:priority,inspect:{ e, webArea, tree in
+        let found = await collect(scope,priority:priority,isolation:isolation,inspect:{ e, webArea, tree in
             let (role,children) = node(e)
             let inWeb = webArea != nil
             if let webArea, role == kAXStaticTextRole {

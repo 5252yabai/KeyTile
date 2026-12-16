@@ -251,10 +251,24 @@ extension Controller {
         press(44)
         precondition(canvas.grid.rect.maxX == canvas.bounds.maxX)
         press(53)
+        show(screen,hints:true)
+        var inlineURL = TextLink.extract("https://example.org/label")[0]
+        inlineURL.frame = CGRect(x:140,y:60,width:220,height:20)
+        canvas.hints = [save] + TextLinks(element:save.element,items:[inlineURL]).hints
+        canvas.layoutSubtreeIfNeeded()
+        precondition(canvas.choices.map { $0.0 } == ["A","S"] && canvas.choices[1].1.textLink == inlineURL)
+        press(44); press(18); press(36); press(125)
+        precondition(panel.isVisible && canvas.hintMode && canvas.choices.count == 2)
+        press(49)
+        precondition(canvas.hover && canvas.choices[1].1.textLink == inlineURL)
+        press(51); press(51)
+        precondition(!canvas.hintMode)
+        press(53)
         print("Hints, prefix selection, scoped selection, snap and fallback OK")
         print("Grid, display and panel keys OK")
         Task { @MainActor in
             await checkSettingsSelection()
+            await checkTextAreaLinks()
             NSApp.terminate(nil)
         }
     }

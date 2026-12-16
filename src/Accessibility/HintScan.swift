@@ -88,7 +88,7 @@ extension Hint {
 
     // Return nil on cancellation or a change of window/document, never a partial
     // result that the caller could mistake for the current window's final scan.
-    static func collect(_ scope: HintScope, priority: WebPreview? = nil,
+    static func collect(_ scope: HintScope, priority: WebPreview? = nil, isolation: isolated (any Actor)? = nil,
                         inspect: (AXUIElement,AXUIElement?,inout HintTree) -> Hint?,
                         probe: (Hint) -> Hit, isCurrent: () -> Bool,
                         preview: @MainActor ([Hint]) -> Void) async -> [Hint]? {

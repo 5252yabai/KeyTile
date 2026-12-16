@@ -70,16 +70,6 @@ struct ZoomPage {
         return (right ? String(line.key.dropLast()) : String(line.key.dropFirst()),right)
     }
 
-    private static func rangeBounds(_ element: AXUIElement, _ range: CFRange) -> CGRect? {
-        var range = range, value: CFTypeRef?, rect = CGRect.zero
-        guard let param = AXValueCreate(.cfRange,&range),
-              AXUIElementCopyParameterizedAttributeValue(element,kAXBoundsForRangeParameterizedAttribute as CFString,
-                                                          param,&value) == .success,
-              let value, CFGetTypeID(value) == AXValueGetTypeID(),
-              AXValueGetValue(value as! AXValue,.cgRect,&rect), !rect.isEmpty else { return nil }
-        return rect
-    }
-
     // Vision reads lines. Chromium may expose one AXStaticText for an entire paragraph.
     private func lineBounds(_ line: Text, lookup: (AXUIElement,CFRange) -> CGRect?) -> CGRect? {
         guard line.key.count >= 8 else { return nil }
@@ -155,7 +145,7 @@ struct ZoomPage {
     }
 
     // Require multiple independent labels to agree. Duplicated names cannot anchor a pan.
-    func alignment(_ visible: [Text], lookup: (AXUIElement,CFRange) -> CGRect? = ZoomPage.rangeBounds) -> Alignment? {
+    func alignment(_ visible: [Text], lookup: (AXUIElement,CFRange) -> CGRect? = Hint.rangeBounds) -> Alignment? {
         let byName = Dictionary(grouping:labels,by:\.key)
         let observations = Dictionary(grouping:visible,by:\.key)
         if needsScale {

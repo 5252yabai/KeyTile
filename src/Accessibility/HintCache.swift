@@ -6,7 +6,14 @@ struct HintScope: Equatable {
     let window: AXUIElement
     var document: String? = nil
 
+    // Local AX calls can synchronously invoke AppKit and SwiftUI on the caller's thread.
+    var axIsolation: (any Actor)? { pid == getpid() ? MainActor.shared : nil }
+
     static func current(pid: pid_t, screen: CGRect) async -> HintScope? {
+        await read(pid:pid,screen:screen,isolation:pid == getpid() ? MainActor.shared : nil)
+    }
+
+    private static func read(pid: pid_t, screen: CGRect, isolation: isolated (any Actor)?) -> HintScope? {
         guard let window = Hint.focusedWindow(pid) else { return nil }
         return HintScope(pid:pid,screen:screen,window:window,document:Hint.document(window))
     }

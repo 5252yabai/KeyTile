@@ -49,7 +49,7 @@ struct SettingsView: View {
                            action:openAccessibility)
                 if #available(macOS 14, *) {
                     Divider().padding(.leading,42)
-                    permission("화면 기록","격자 확대 및 확대된 웹페이지 위치 확인",symbol:"record.circle",allowed:canCapture) {
+                    permission("화면 기록","격자 확대, 웹페이지 및 텍스트 링크 위치 확인",symbol:"record.circle",allowed:canCapture) {
                         if !canCapture { _ = CGRequestScreenCaptureAccess() }
                         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
                     }

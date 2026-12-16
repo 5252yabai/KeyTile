@@ -21,6 +21,10 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     var preload: Task<Void,Never>?
     var scan: Task<Void,Never>?
     var hintScope: HintScope?
+    private var linkScan: Task<Void,Never>?
+    private var textLinks: TextLinks?
+    private var selectingLink = false
+    private var switchedAt: ContinuousClock.Instant?
     var webStartup: (pid: pid_t, start: ContinuousClock.Instant)?
     var capture: Task<Void,Never>?
     var checkedPoint: CGPoint?
@@ -97,12 +101,13 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         NSWorkspace.shared.open(URL(string:"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
     @objc func applicationSwitched(_ notification: Notification) {
+        switchedAt = .now
         statusMenu?.orderOut(nil)
         invalidateScreen()
     }
     func invalidateScreen() {
         invalidateHints()
-        guard panel.isVisible, canvas.loading else { return }
+        guard panel.isVisible, canvas.loading || textLinks != nil || linkScan != nil else { return }
         if canvas.hintMode {
             panel.orderOut(nil)
         } else {
@@ -137,7 +142,15 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         if panel.isVisible && canvas.hintMode == hints { panel.orderOut(nil); return }
         if let screen = panel.isVisible ? target : NSScreen.main { show(screen,hints:hints) }
     }
+    private func clearLinks() {
+        linkScan?.cancel()
+        linkScan = nil
+        if textLinks != nil { canvas.hints.removeAll { $0.textLink != nil } }
+        textLinks = nil
+        selectingLink = false
+    }
     func clearSelection() {
+        clearLinks()
         scan?.cancel()
         scan = nil
         hintScope = nil
@@ -195,6 +208,21 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                     invalidateHints()
                 }
                 hintScope = scope
+                if hints && !local && canvas.hintMode {
+                    // Only read text on explicit invocation, never while preloading or using the grid.
+                    let switched = switchedAt
+                    linkScan = Task { @MainActor [weak self] in
+                        let links = await TextLinks.scan(scope,switchedAt:switched)
+                        guard !Task.isCancelled, let self else { return }
+                        self.linkScan = nil
+                        guard let links, self.panel.isVisible, self.canvas.hintMode, self.hintScope == scope,
+                              self.currentWindow() else { return }
+                        self.textLinks = links
+                        if !self.canvas.loading {
+                            self.canvas.present(self.canvas.hints + links.hints,in:scope)
+                        }
+                    }
+                }
                 let work = cache.load(scope,preload:false) { [weak self] batch in
                     guard let self, self.hintScope == scope, self.canvas.loading, self.canvas.hintMode,
                           self.panel.isVisible, self.canvas.grid.history.isEmpty,
@@ -251,9 +279,13 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 panel.orderOut(nil)
                 return
             }
+            if hints && result.isEmpty {
+                await linkScan?.value
+                guard !Task.isCancelled else { return }
+            }
             canvas.loading = false
             if let scope, hints {
-                canvas.present(result,in:scope)
+                canvas.present(result + (textLinks?.hints ?? []),in:scope)
             } else {
                 canvas.hints = result
             }
@@ -263,6 +295,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         }
     }
     func fallback(_ reason: String) {
+        clearLinks()
         canvas.hintMode = false
         resetHintInput()
         canvas.notice = reason
@@ -271,7 +304,35 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         canvas.prefix = ""
         canvas.hover = false
     }
+    private func selectLink(_ link: TextLink, from source: TextLinks, move: Bool, right: Bool) {
+        guard let scope = hintScope else { return }
+        selectingLink = true
+        linkScan = Task { @MainActor [weak self] in
+            let valid = await source.contains(link,in:scope)
+            guard !Task.isCancelled, let self, self.panel.isVisible, self.hintScope == scope else { return }
+            self.selectingLink = false
+            guard valid, self.currentWindow() else {
+                self.fallback("링크가 변경됐습니다 · \(self.hintShortcut) 다시 탐색")
+                return
+            }
+            if move || right {
+                guard let frame = link.frame else { return }
+                let point = CGPoint(x:scope.screen.minX+frame.midX,y:scope.screen.minY+frame.midY)
+                self.perform(point,hint:nil,moveOnly:move,right:right,double:false,unchanged:true)
+                return
+            }
+            if !NSWorkspace.shared.open(link.url) {
+                self.fallback("링크를 열 수 없습니다")
+                return
+            }
+            self.panel.orderOut(nil)
+        }
+    }
+
     func hintKey(_ event: NSEvent, screen: NSScreen) {
+        guard !selectingLink else { return }
+        // Never interpret a copy shortcut as an ordinary C label.
+        if event.keyCode == 8 && event.modifierFlags.contains(.command) { return }
         switch event.keyCode {
         case 29,82: // 0 or keypad 0. Recheck the current page if the pinch was missed.
             let areas = Set(canvas.hints.compactMap(\.webArea))
@@ -285,6 +346,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             if !canvas.prefix.isEmpty { canvas.prefix = "" }
             else if canvas.hover { canvas.hover = false }
             else {
+                clearLinks()
                 if canvas.loading { canvas.hints = [] }
                 canvas.hintMode = false
             }
@@ -295,7 +357,13 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             let typed = canvas.prefix + String(key)
             let choices = canvas.choices
             if let match = choices.first(where:{ $0.0 == typed }) {
-                finish(screen,moveOnly:canvas.hover,right:event.modifierFlags.contains(.shift),hint:match.1)
+                let right = event.modifierFlags.contains(.shift)
+                if let link = match.1.textLink {
+                    guard let source = textLinks else { return }
+                    selectLink(link,from:source,move:canvas.hover,right:right)
+                } else {
+                    finish(screen,moveOnly:canvas.hover,right:right,hint:match.1)
+                }
             } else if choices.contains(where:{ $0.0.hasPrefix(typed) }) {
                 canvas.prefix = typed
             } else {
