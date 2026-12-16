@@ -35,10 +35,6 @@ func checkHintLabels() {
     canvas.hints = []
     canvas.present(original,in:scope)
     precondition(keyMap() == keys)
-    canvas.query = "missing"
-    precondition(canvas.choices.isEmpty)
-    canvas.query = ""
-    precondition(keyMap() == keys)
 
     let few = Array(original.prefix(29))
     let thirty = Array(original.prefix(30))
@@ -72,7 +68,6 @@ func checkHintLabels() {
     let extra = Hint(element:window,frame:full[0].frame,title:"Find beyond limit")
     canvas.present(full + [extra],in:scope)
     precondition(keyMap().count == Hint.limit)
-    canvas.query = "beyond"
-    precondition(canvas.choices.count == 1 && canvas.choices[0].1.identity == extra.identity)
+    precondition(keyMap()[extra.identity] == nil)
     print("Stable labels, delayed results, duplicate titles, key lengths and scope changes OK")
 }

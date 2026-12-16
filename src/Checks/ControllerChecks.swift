@@ -128,7 +128,7 @@ extension Controller {
         let many = (0..<35).map { sampleHint(CGFloat($0*16+15),150,"Item \($0)") }
         let layoutBounds = CGRect(x:0,y:0,width:900,height:520)
         func layoutBadges(_ hints: [Hint]) -> [CGRect] {
-            let result = HintLayout(hints,bounds:layoutBounds,guideSize:CGSize(width:300,height:26),search:.null)
+            let result = HintLayout(hints,bounds:layoutBounds,guideSize:CGSize(width:300,height:26))
             for (i,box) in result.badges.enumerated() {
                 precondition(layoutBounds.contains(box) && !box.intersects(result.guide))
                 precondition(!result.badges.prefix(i).contains { $0.intersects(box) })
@@ -155,6 +155,34 @@ extension Controller {
         print("Top-left hints, sidebar, screen edge and dense layout OK")
         checkHintLabels()
         checkZoomPage()
+        let guide = ShortcutGuide([("Esc","닫기")],onGlass:true)
+        let rect = CGRect(origin:.zero,size:guide.size)
+        for name in [NSAppearance.Name.aqua,.darkAqua] {
+            let light = name == .aqua
+            let pixels = canvas.bitmapImageRepForCachingDisplay(in:rect)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep:pixels)
+            NSAppearance(named:name)!.performAsCurrentDrawingAppearance {
+                (light ? NSColor.white : NSColor.black).setFill()
+                rect.fill()
+                guide.draw(in:rect)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            let y = pixels.pixelsHigh/2
+            let row = (0..<pixels.pixelsWide).map { pixels.colorAt(x:$0,y:y)!.usingColorSpace(.sRGB)!.greenComponent }
+            precondition(light ? row[6] > 0.8 && row.min()! < 0.2 : row[6] < 0.2 && row.max()! > 0.8)
+        }
+        let target = sampleHint(100,100,"Button")
+        canvas.hints = [target]
+        for moving in [false,true] {
+            canvas.hover = moving
+            canvas.layoutSubtreeIfNeeded()
+            let patch = target.frame.insetBy(dx:3,dy:3)
+            let badge = canvas.bitmapImageRepForCachingDisplay(in:patch)!
+            canvas.cacheDisplay(in:patch,to:badge)
+            precondition(badge.colorAt(x:1,y:badge.pixelsHigh/2)!.alphaComponent > 0.99)
+        }
+        canvas.hover = false
         let first = Array(many.prefix(Hint.alphabet.count+1))
         let beforeRemoval = checkedPoint
         canvas.present(first,in:other,preview:true)
@@ -207,20 +235,11 @@ extension Controller {
         press(36)
         precondition(checkedPoint == save.center)
         show(screen,hints:true)
-        canvas.hints = [save,outside]
-        press(44)
-        precondition(!search.isHidden && search.currentEditor() != nil)
-        search.stringValue = "저장"
-        controlTextDidChange(Notification(name:NSControl.textDidChangeNotification))
-        precondition(canvas.choices.count == 1 && canvas.choices[0].1.center == save.center)
-        press(36)
-        precondition(!panel.isVisible && checkedPoint == save.center && search.stringValue.isEmpty)
-        show(screen,hints:true)
         canvas.hints = many
-        press(44)
-        search.stringValue = "ITEM"
-        press(36)
-        precondition(panel.isVisible && search.isHidden && canvas.choices.count == many.count)
+        press(0); press(44)
+        precondition(panel.isVisible && canvas.prefix == "A" && canvas.choices.count == Hint.alphabet.count)
+        press(51); press(49); press(51)
+        precondition(canvas.hintMode && !canvas.hover && canvas.choices.count == many.count)
         press(0); press(1,.shift)
         precondition(!panel.isVisible && checkedPoint == many[1].center)
         show(screen,hints:true)
@@ -229,7 +248,7 @@ extension Controller {
         press(44)
         precondition(canvas.grid.rect.maxX == canvas.bounds.maxX)
         press(53)
-        print("Hints, filtering, scoped selection, snap and fallback OK")
+        print("Hints, prefix selection, scoped selection, snap and fallback OK")
         print("Grid, display and panel keys OK")
         NSApp.terminate(nil)
     }

@@ -11,7 +11,7 @@ flowchart TD
     S --> E
     B --> D[격자 분할]
     C --> E{보이는 후보가 있나?}
-    E -->|예| F[라벨 표시와 검색]
+    E -->|예| F[라벨 표시]
     E -->|아니요| D
     F --> G{실행 직전 대상 재확인}
     D -->|보정한 대상| G
@@ -27,7 +27,7 @@ flowchart TD
 | --- | --- |
 | [src/App](../src/App) | 앱 시작은 [main.swift](../src/App/main.swift), 전역 단축키·메뉴·클릭 처리는 [Controller.swift](../src/App/Controller.swift) |
 | [src/Accessibility](../src/Accessibility) | 대상 판별과 실행 전 검증은 [Hints.swift](../src/Accessibility/Hints.swift), 트리 순회는 [HintScan.swift](../src/Accessibility/HintScan.swift), 사전 탐색과 캐시는 [HintCache.swift](../src/Accessibility/HintCache.swift), 웹 확대 보정은 [ZoomPage.swift](../src/Accessibility/ZoomPage.swift) |
-| [src/Overlay](../src/Overlay) | 패널과 라벨 그리기는 [Overlay.swift](../src/Overlay/Overlay.swift), 격자 분할은 [Grid.swift](../src/Overlay/Grid.swift), 키 배정은 [HintLabels.swift](../src/Overlay/HintLabels.swift), 배치는 [HintLayout.swift](../src/Overlay/HintLayout.swift) |
+| [src/Overlay](../src/Overlay) | 패널과 라벨 그리기는 [Overlay.swift](../src/Overlay/Overlay.swift), 격자 분할은 [Grid.swift](../src/Overlay/Grid.swift), 키 배정은 [HintLabels.swift](../src/Overlay/HintLabels.swift), 배치는 [HintLayout.swift](../src/Overlay/HintLayout.swift), 하단 키 안내는 [ShortcutGuide.swift](../src/Overlay/ShortcutGuide.swift) |
 | [src/Checks](../src/Checks) | 빌드한 앱이 `--check`로 실행하는 [자체 검사](../src/Checks/ControllerChecks.swift) |
 | [Tests](../Tests) | 패널을 열지 않고 실행하는 탐색·목록 테스트 |
 | [Resources](../Resources) | [메뉴 막대 아이콘](../Resources/YodakaTemplate.svg)과 [앱 아이콘](../Resources/yodaka.icns) |
@@ -41,7 +41,7 @@ flowchart TD
 - **첫 표시** · 확인한 대상이 30개에 이르거나 탐색 시작 후 32ms가 지나면 확인한 항목부터 표시합니다. 재검사만 남으면 그 전에도 표시합니다. 첫 180ms 동안은 32ms, 이후에는 60ms 간격으로 중간 결과를 갱신합니다. 최종 결과는 즉시 반영합니다. 내부 링크와 겹칠 수 있는 행은 마지막에 정리합니다.
 - **웹 미리보기** · Chromium 브라우저에서는 창 중앙의 웹 영역에 화면에 보이는 링크와 컨트롤을 최대 16개 요청합니다. 위치가 확인된 첫 대상을 바로 표시하고 도구 모음 탐색에 차례를 넘깁니다. 탐색 시작 후 32ms 안에 최대 10개까지 먼저 확인합니다. 확대된 본문이나 일괄 검색을 지원하지 않는 화면은 기존 경로를 사용합니다. 미리보기에서 빠진 항목도 전체 트리에서 다시 찾으며, 최종 목록은 전체 탐색으로 결정합니다.
 - **라벨 위치** · 같은 줄에서는 폭이 좁은 대상부터 배치합니다. 폴더 화살표와 파일 행이 겹치면 행 안에서 오른쪽 빈자리를 먼저 찾습니다.
-- **라벨 그리기** · 키 조합, 입력한 글자 수, 클릭·이동 모드가 같으면 그려 둔 라벨을 재사용합니다. 대상과 표시 위치는 새 결과로 계산합니다.
+- **라벨 그리기** · 키 조합, 입력한 글자 수, 클릭·이동 모드가 같으면 그려 둔 불투명 라벨을 재사용합니다. macOS 26 이상에서는 클릭·이동 안내에만 Liquid Glass를 씁니다. 대상과 표시 위치는 새 결과로 계산합니다.
 - **라벨 유지** · 탐색 캐시와 별도로 최근 8개 앱·창·화면·문서 조합의 배정을 메모리에 보관합니다. 접근성 요소, 소속 웹 영역, 식별자, 웹 역할, 표시 이름을 함께 비교합니다. 중간 결과에서는 늦게 도착할 수 있는 대상의 키를 비워 두고 탐색 완료 후에만 사라진 대상의 키를 재사용합니다. 실행에는 최신 탐색의 위치를 사용합니다.
 - **입력 중 변경** · 한 번 두 글자로 표시한 패널은 대상이 29개 이하로 줄어도 닫을 때까지 두 글자를 유지합니다. 첫 글자와 일치하던 키가 사라지거나 대상이 달라지면 첫 글자 입력을 취소합니다.
 - **접근성** · 패널을 열지 않은 사전 탐색만 1.2초로 제한합니다. 사용자가 패널을 열면 1.2초가 지난 뒤에도 같은 창·문서·위치에서 남은 후보를 확인합니다. 화면에는 최대 841개 라벨을 표시합니다. 웹에서는 AXPress가 없어도 버튼·링크·체크박스 등 역할을 판별합니다. 활성 상태, 위치, 해당 지점의 실제 요소를 확인합니다.
@@ -86,14 +86,14 @@ flowchart TD
 ./build.sh
 ```
 
-빌드와 서명 뒤 `--check`가 격자 좌표와 경계, 확대 방향, 단축키 처리, 라벨 배치와 필터링, 캐시 공유와 취소, 재시도 간격과 첫 표시 중 입력을 검사합니다. 이 경로는 실제 클릭을 보내지 않습니다.
+빌드와 서명 뒤 `--check`가 격자 좌표와 경계, 확대 방향, 단축키 처리, 라벨 배치와 첫 글자 입력, 캐시 공유와 취소, 재시도 간격과 첫 표시 중 입력을 검사합니다. 이 경로는 실제 클릭을 보내지 않습니다.
 
 | 수동 확인 | 통과 기준 |
 | --- | --- |
 | 활성 창에 버튼 30개 이상 | 첫 키를 누르면 일치하는 라벨만 남고 두 글자와 위치가 유지됨 |
 | 같은 목록 앞에 5개를 추가·제거하고 매번 1.5초 이상 뒤에 다시 열기 | 계속 보이는 같은 대상은 키가 유지되고 새 위치에서 선택됨 |
 | 격자에서 영역 선택 후 `/` | 범위 안 후보만 표시됨 |
-| Slack 홈에서 채널 목록 열기 | 같은 위치에 한 행당 라벨 하나가 표시되고 검색 가능 |
+| Slack 홈에서 채널 목록 열기 | 같은 위치에 한 행당 라벨 하나가 표시되고 키로 선택 가능 |
 | 웹 접근성이 꺼진 Chromium 브라우저에서 링크와 버튼이 있는 페이지 열기 | ⌃⌘만 누르거나 격자를 열 때는 상태가 유지되고 첫 ⌃⌘E에서 본문 라벨 표시 |
 | 웹 접근성 준비 중 Esc 후 바로 다시 열기 | 같은 페이지의 본문 라벨이 나타나고 이후 호출은 준비 대기 없이 표시 |
 | Chromium에서 ⌘+로 확대 후 열기 | 화면 기록 없이 본문과 도구 모음의 라벨이 각 대상에 유지됨 |

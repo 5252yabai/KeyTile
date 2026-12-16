@@ -44,10 +44,6 @@ struct Hint {
         return String([alphabet[index / n],alphabet[index % n]])
     }
 
-    func matches(_ query: String) -> Bool {
-        query.isEmpty || title.localizedCaseInsensitiveContains(query)
-    }
-
     private static func attribute(_ e: AXUIElement, _ name: String) -> CFTypeRef? {
         var value: CFTypeRef?
         return AXUIElementCopyAttributeValue(e,name as CFString,&value) == .success ? value : nil

@@ -6,7 +6,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     CGPoint(x:screen.frame.minX+p.x, y:NSScreen.screens[0].frame.maxY-screen.frame.maxY+p.y)
 }
 
-@MainActor final class Controller: NSObject, NSApplicationDelegate, NSTextFieldDelegate {
+@MainActor final class Controller: NSObject, NSApplicationDelegate {
     let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
     let panel = Overlay(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let canvas = Canvas()
@@ -15,7 +15,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     var hintHotKey: EventHotKeyRef?
     var shortcut = "⌃⌘G"
     var hintShortcut = "⌃⌘E"
-    var search: NSTextField { canvas.search }
     let cache = HintCache()
     var preload: Task<Void,Never>?
     var scan: Task<Void,Never>?
@@ -38,11 +37,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.contentView = canvas
-        search.placeholderString = "이름 검색 · ↵ 선택 · Esc 취소"
-        search.bezelStyle = .roundedBezel
-        search.delegate = self
-        search.isHidden = true
-        canvas.addSubview(search)
         panel.handle = { [weak self] in self?.key($0) }
         let bird = NSImage(named:"YodakaTemplate")
         bird?.isTemplate = true
@@ -163,7 +157,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         canvas.loading = false
         canvas.hints = []
         canvas.hintMode = false
-        resetSearch()
+        resetHintInput()
         resetZoom()
     }
     func show(_ screen: NSScreen, hints: Bool = false) {
@@ -217,7 +211,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 result = scanned.hints
                 if hints, !scanned.pages.isEmpty {
                     if #available(macOS 14, *), CGPreflightScreenCaptureAccess() {
-                        canvas.notice = "확대된 본문 확인 중…    Esc 취소"
+                        canvas.notice = "확대 위치 확인 중…"
                         var normal = [AXUIElement]()
                         for (area,page) in scanned.pages {
                             let resolution = await page.resolve(scope)
@@ -267,48 +261,19 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             } else {
                 canvas.hints = result
             }
-            if canvas.hintMode && canvas.choices.isEmpty && canvas.query.isEmpty {
-                fallback(canvas.notice.isEmpty ? "인식된 대상 없음 · 격자 선택" : canvas.notice)
+            if canvas.hintMode && canvas.choices.isEmpty {
+                fallback(canvas.notice.isEmpty ? "격자로 선택하세요" : canvas.notice)
             }
         }
     }
     func fallback(_ reason: String) {
         canvas.hintMode = false
-        resetSearch()
+        resetHintInput()
         canvas.notice = reason
     }
-    func resetSearch() {
-        if !search.isHidden {
-            panel.makeFirstResponder(nil)
-            search.isHidden = true
-        }
-        search.stringValue = ""
-        canvas.query = ""
+    func resetHintInput() {
         canvas.prefix = ""
         canvas.hover = false
-    }
-    func controlTextDidChange(_ obj: Notification) {
-        canvas.query = search.stringValue
-    }
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
-        if command == #selector(NSResponder.cancelOperation(_:)) {
-            resetSearch()
-            return true
-        }
-        if command == #selector(NSResponder.insertNewline(_:)) {
-            canvas.query = search.stringValue
-            let matches = canvas.choices
-            if matches.count == 1, let screen = target {
-                finish(screen,moveOnly:canvas.hover,hint:matches[0].1)
-            } else if !matches.isEmpty {
-                panel.makeFirstResponder(nil)
-                search.isHidden = true
-            } else {
-                NSSound.beep()
-            }
-            return true
-        }
-        return false
     }
     func hintKey(_ event: NSEvent, screen: NSScreen) {
         switch event.keyCode {
@@ -322,16 +287,12 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             show(screen,hints:true)
         case 51:
             if !canvas.prefix.isEmpty { canvas.prefix = "" }
-            else if !canvas.query.isEmpty || canvas.hover { resetSearch() }
+            else if canvas.hover { canvas.hover = false }
             else {
                 if canvas.loading { canvas.hints = [] }
                 canvas.hintMode = false
             }
-        case 44:
-            canvas.prefix = ""
-            search.frame = CGRect(x:canvas.bounds.midX-160,y:38,width:320,height:28)
-            search.isHidden = false
-            panel.makeFirstResponder(search)
+        case 44: return
         case 49: canvas.hover.toggle()
         default:
             guard !canvas.hints.isEmpty, let key = Hint.keys[event.keyCode] else { return }
@@ -360,7 +321,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             _ = CGRequestScreenCaptureAccess()
             return
         }
-        canvas.notice = "확대 준비 중    0 취소"
+        canvas.notice = "확대 준비 중…"
         capture = Task { @MainActor in
             defer { if !Task.isCancelled { self.capture = nil } }
             do {
@@ -403,7 +364,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 resetZoom()
                 canvas.hintMode = true
             } else {
-                canvas.notice = "이 영역에 인식된 대상 없음 · 격자 선택"
+                canvas.notice = "이 영역에 대상이 없어요"
             }
         case 51: _ = canvas.grid.history.popLast()
         case 18,19,20:

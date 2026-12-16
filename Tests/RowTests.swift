@@ -54,7 +54,7 @@ func checkRows() async {
     }
     for items in [tree,Array(tree.reversed())] {
         let layout = HintLayout(items,bounds:CGRect(x:0,y:0,width:1920,height:1080),
-                                guideSize:CGSize(width:300,height:26),search:.null,twoKeys:true)
+                                guideSize:CGSize(width:300,height:26),twoKeys:true)
         for (i,box) in layout.badges.enumerated() {
             let frame = items[i].frame
             precondition(box.minY == frame.minY && frame.contains(CGPoint(x:box.midX,y:box.midY)))

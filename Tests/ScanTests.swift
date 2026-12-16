@@ -81,10 +81,6 @@ func checkScan() async {
                 if let old = original[hint.identity] { precondition(key == old) }
                 original[hint.identity] = key
             }
-            canvas.query = "tool"
-            precondition(canvas.choices.count == 8)
-            precondition(canvas.choices.allSatisfy { $0.1.title == "Tool" && original[$0.1.identity] == $0.0 })
-            canvas.query = ""
             canvas.prefix = "A"
         }
     }
@@ -98,12 +94,10 @@ func checkScan() async {
     precondition(canvas.choices.allSatisfy { original[$0.1.identity] == nil || original[$0.1.identity] == $0.0 })
     print("First preview \(first!) with 8/8 tools, final \(end) with 138/138, \(updates) previews")
 
-    // Keep the search active through every preview and the final assignment.
     // The tools live in different quadrants, with the bottom group in a long list.
     let split = Fixture(splitTools:true)
-    let filtered = Canvas()
-    filtered.grid = canvas.grid
-    filtered.query = "tool"
+    let splitCanvas = Canvas()
+    splitCanvas.grid = canvas.grid
     var toolKeys = [Hint.Identity:String]()
     var samples = 0
     var seen = Set<AXUIElement>()
@@ -114,20 +108,20 @@ func checkScan() async {
         return .match
     },isCurrent:{ true }) { batch in
         samples += 1
-        filtered.present(batch,in:split.scope,preview:true)
-        precondition(filtered.choices.allSatisfy { $0.1.title == "Tool" })
-        for (key,hint) in filtered.choices {
+        splitCanvas.present(batch,in:split.scope,preview:true)
+        for (key,hint) in splitCanvas.choices where hint.title == "Tool" {
             if let old = toolKeys[hint.identity] { precondition(old == key) }
             toolKeys[hint.identity] = key
         }
         precondition(toolKeys.count == 8)
     }
     precondition(samples > 1 && mixed?.count == 138)
-    filtered.present(mixed!,in:split.scope)
-    precondition(filtered.choices.count == 8 && filtered.choices.allSatisfy { toolKeys[$0.1.identity] == $0.0 })
-    precondition(filtered.choices.contains { $0.1.center.x > 1000 && $0.1.center.y < 400 })
-    precondition(filtered.choices.contains { $0.1.center.x < 600 && $0.1.center.y > 700 })
-    print("Bottom and right tools with an active search OK")
+    splitCanvas.present(mixed!,in:split.scope)
+    let tools = splitCanvas.choices.filter { $0.1.title == "Tool" }
+    precondition(tools.count == 8 && tools.allSatisfy { toolKeys[$0.1.identity] == $0.0 })
+    precondition(tools.contains { $0.1.center.x > 1000 && $0.1.center.y < 400 })
+    precondition(tools.contains { $0.1.center.x < 600 && $0.1.center.y > 700 })
+    print("Bottom and right tools keep their labels OK")
 
     // A renderer may only resolve the last queried position. Require a
     // consecutive pair, and make sure other regions get a turn first.

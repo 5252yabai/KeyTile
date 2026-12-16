@@ -1,6 +1,6 @@
 import AppKit
 
-private let mint = NSColor(srgbRed: 0.32, green: 1, blue: 0.81, alpha: 1)
+private let gold = NSColor(srgbRed:1,green:0.84,blue:0.24,alpha:1)
 
 final class Overlay: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -25,27 +25,32 @@ private struct Badge: Hashable {
     let hover: Bool
 
     func image(size: CGSize) -> NSImage {
-        let ink = hover ? NSColor(srgbRed:0.48,green:0.22,blue:0.02,alpha:1)
-                        : NSColor(srgbRed:0.19,green:0.20,blue:0.52,alpha:1)
-        let paper = hover ? NSColor(srgbRed:1,green:0.94,blue:0.78,alpha:0.72)
-                          : NSColor(srgbRed:0.94,green:0.95,blue:1,alpha:0.72)
-        let font = NSFont.monospacedSystemFont(ofSize:11,weight:.bold)
+        let ink = NSColor(srgbRed:0.045,green:0.065,blue:0.12,alpha:1)
+        let light = hover ? NSColor(srgbRed:0.75,green:0.98,blue:1,alpha:1)
+                          : NSColor(srgbRed:1,green:0.98,blue:0.61,alpha:1)
+        let tint = hover ? NSColor(srgbRed:0.34,green:0.85,blue:1,alpha:1)
+                         : gold
+        let font = NSFont.monospacedSystemFont(ofSize:11.5,weight:.bold)
         let image = NSImage(size:size,flipped:true) { bounds in
             let rect = bounds.insetBy(dx:1,dy:1)
             let path = NSBezierPath(roundedRect:rect,xRadius:4,yRadius:4)
-            paper.setFill()
-            path.fill()
-            ink.withAlphaComponent(0.58).setStroke()
-            path.lineWidth = 0.75
+            let gradient = NSGradient(starting:light,ending:tint)!
+            gradient.draw(in:path,angle:90)
+            ink.withAlphaComponent(0.78).setStroke()
+            path.lineWidth = 0.85
             path.stroke()
+            let rim = NSBezierPath(roundedRect:rect.insetBy(dx:0.75,dy:0.75),xRadius:3.25,yRadius:3.25)
+            NSColor.white.withAlphaComponent(0.62).setStroke()
+            rim.lineWidth = 0.5
+            rim.stroke()
             let content = rect.insetBy(dx:2,dy:0)
             let cellWidth = content.width/CGFloat(code.count)
             for (index,key) in code.enumerated() {
                 let typed = index < self.typed
                 let cell = CGRect(x:content.minX+CGFloat(index)*cellWidth,y:rect.minY,width:cellWidth,height:rect.height)
                 if typed {
-                    ink.withAlphaComponent(0.88).setFill()
-                    NSBezierPath(roundedRect:cell.insetBy(dx:0,dy:0.5),xRadius:2,yRadius:2).fill()
+                    ink.withAlphaComponent(0.93).setFill()
+                    NSBezierPath(roundedRect:cell.insetBy(dx:-0.25,dy:1.25),xRadius:2.5,yRadius:2.5).fill()
                 }
                 let text = String(key) as NSString
                 let attrs: [NSAttributedString.Key:Any] = [.font:font,.foregroundColor:typed ? NSColor.white : ink]
@@ -61,20 +66,43 @@ private struct Badge: Hashable {
 
 final class Canvas: NSView {
     override var isFlipped: Bool { true }
-    var grid = Grid(bounds:.zero, columns:4) { didSet { needsDisplay = true } }
+    private let guideContent = HintGuideView()
+    private var glass: NSView?
+    private var badges = [(String,CGRect)]()
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, guideContent.superview == nil else { return }
+        if #available(macOS 26, *) {
+            let glass = NSGlassEffectView()
+            glass.cornerRadius = 15
+            glass.style = .clear
+            glass.isHidden = true
+            addSubview(glass)
+            self.glass = glass
+        }
+        guideContent.isHidden = true
+        addSubview(guideContent)
+        needsLayout = true
+    }
+
+    private func updateHints() {
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    var grid = Grid(bounds:.zero, columns:4) { didSet { updateHints() } }
     var snapshot: NSImage? { didSet { needsDisplay = true } }
-    var notice = "" { didSet { needsDisplay = true } }
-    let search = NSTextField()
+    var notice = "" { didSet { updateHints() } }
     private var labels = HintLabels()
     private var displayedScope: HintScope?
     private var assigned = [String]()
-    var hints = [Hint]() { didSet { displayedScope = nil; assigned = []; needsDisplay = true } }
-    var hintMode = false { didSet { needsDisplay = true } }
-    var query = "" { didSet { needsDisplay = true } }
+    var hints = [Hint]() { didSet { displayedScope = nil; assigned = []; updateHints() } }
+    var hintMode = false { didSet { updateHints() } }
     var prefix = "" { didSet { needsDisplay = true } }
-    var hover = false { didSet { needsDisplay = true } }
-    var preparingWeb = false { didSet { needsDisplay = true } }
-    var loading = false { didSet { needsDisplay = true } }
+    var hover = false { didSet { updateHints() } }
+    var preparingWeb = false { didSet { updateHints() } }
+    var loading = false { didSet { updateHints() } }
     var snap: Hint? {
         guard !grid.history.isEmpty, grid.divisible, snapshot == nil, !hintMode else { return nil }
         let center = grid.center
@@ -82,8 +110,7 @@ final class Canvas: NSView {
         return hints.filter { grid.rect.contains($0.center) && distance($0) <= 12 }
             .min { distance($0) < distance($1) }
     }
-    // Only full-window selection owns persistent labels. Search and grid subsets
-    // get their own short codes without overwriting the unfiltered assignments.
+    // Grid subsets use short codes without overwriting the window assignments.
     func present(_ candidates: [Hint], in scope: HintScope, preview: Bool = false) {
         if displayedScope != scope { prefix = "" }
         let pending = prefix.isEmpty ? [] : choices
@@ -103,21 +130,9 @@ final class Canvas: NSView {
 
     private var labeled: [(String,Hint)] {
         if grid.history.isEmpty, !assigned.isEmpty {
-            if query.isEmpty { return Array(zip(assigned,hints)) }
-            var matches = zip(assigned,hints).filter { $0.1.matches(query) }
-            // Late arrivals must not renumber search results. Beyond the label
-            // limit, matching controls may use keys hidden by the current filter.
-            if hints.count > assigned.count {
-                let used = Set(matches.map { $0.0 })
-                var free = assigned.lazy.filter { !used.contains($0) }.makeIterator()
-                for hint in hints.dropFirst(assigned.count) where hint.matches(query) {
-                    guard let key = free.next() else { break }
-                    matches.append((key,hint))
-                }
-            }
-            return matches
+            return Array(zip(assigned,hints))
         }
-        let items = Array(hints.lazy.filter { self.grid.rect.contains($0.center) && $0.matches(self.query) }.prefix(Hint.limit))
+        let items = Array(hints.lazy.filter { self.grid.rect.contains($0.center) }.prefix(Hint.limit))
         return items.enumerated().map { (Hint.code($0.offset,total:items.count),$0.element) }
     }
 
@@ -127,25 +142,38 @@ final class Canvas: NSView {
 
     private var badgeImages = [Badge:NSImage]()
 
-    func drawHints() {
+    override func layout() {
+        super.layout()
+        glass?.isHidden = !hintMode
+        guideContent.isHidden = !hintMode
+        guard hintMode else { badges = []; return }
         let entries = labeled
         let items = entries.map { $0.1 }
-        let count = prefix.isEmpty ? entries.count : entries.lazy.filter { $0.0.hasPrefix(self.prefix) }.count
-        let help = !notice.isEmpty ? notice : preparingWeb ? "웹 접근성 준비 중…    Esc 취소" :
-            loading && hints.isEmpty ? "클릭 대상 찾는 중…" :
-            !search.isHidden ? "검색 결과  \(items.count)    ↵ 선택    Esc 취소" :
-            "\(hover ? "이동" : "클릭")  \(count)    / 검색    ⇧ 우클릭    Space 전환    Esc 닫기"
-        let layout = HintLayout(items,bounds:bounds,guideSize:CGSize(width:300,height:26),
-                                search:search.isHidden ? .null : search.frame,twoKeys:entries.first?.0.count == 2)
-        for (i,rect) in layout.badges.enumerated() {
-            let code = entries[i].0
-            guard code.hasPrefix(prefix) else { continue }
+        let status = !notice.isEmpty ? notice : preparingWeb ? "웹 접근성 준비 중…" :
+            loading && hints.isEmpty ? "대상 찾는 중…" : ""
+        let shortcuts: [(String,String)]
+        if !status.isEmpty {
+            shortcuts = [("",status),("Esc","닫기")]
+        } else if hover {
+            shortcuts = [("","포인터 이동"),("Space","클릭"),("Esc","닫기")]
+        } else {
+            shortcuts = [("⇧","우클릭"),("Space","이동"),("Esc","닫기")]
+        }
+        let guide = ShortcutGuide(shortcuts,onGlass:glass != nil)
+        let layout = HintLayout(items,bounds:bounds,guideSize:guide.size,twoKeys:entries.first?.0.count == 2)
+        badges = entries.indices.map { (entries[$0].0,layout.badges[$0]) }
+        glass?.frame = layout.guide
+        guideContent.frame = layout.guide
+        guideContent.guide = guide
+    }
+
+    private func drawHints() {
+        for (code,rect) in badges where code.hasPrefix(prefix) {
             let key = Badge(code:code,typed:prefix.count,hover:hover)
             let target = rect.insetBy(dx:-1,dy:-1)
             if badgeImages[key] == nil { badgeImages[key] = key.image(size:target.size) }
             badgeImages[key]?.draw(in:target,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
         }
-        label(help,at:CGPoint(x:layout.guide.midX,y:layout.guide.midY),size:11,color:.white)
     }
     func label(_ text: String, at point: CGPoint, size: CGFloat, color: NSColor) {
         let attrs: [NSAttributedString.Key:Any] = [.font:NSFont.systemFont(ofSize:size, weight:.semibold), .foregroundColor:color]
@@ -196,18 +224,18 @@ final class Canvas: NSView {
             NSColor(srgbRed:0.02,green:0.10,blue:0.13,alpha:0.68).setStroke()
             lines.stroke()
             lines.lineWidth = 0.85
-            mint.withAlphaComponent(0.82).setStroke()
+            gold.withAlphaComponent(0.82).setStroke()
             lines.stroke()
             for r in rows.indices {
                 for c in 0..<grid.count {
                     let box = display.cell(r,c)
                     if box.height > 58 && box.width > 32 {
                         let dot = NSBezierPath(ovalIn:CGRect(x:box.midX-2.5,y:box.midY-2.5,width:5,height:5))
-                        mint.setFill(); dot.fill()
+                        gold.setFill(); dot.fill()
                         NSColor.black.setStroke(); dot.stroke()
                     }
                     if box.width > 32 && box.height > 26 && !(box.height <= 58 && box.contains(display.center)) {
-                        label(String(rows[r][c]),at:CGPoint(x:box.minX+min(21,box.width/2),y:box.minY+min(20,box.height/2)),size:15,color:mint)
+                        label(String(rows[r][c]),at:CGPoint(x:box.minX+min(21,box.width/2),y:box.minY+min(20,box.height/2)),size:15,color:gold)
                     }
                 }
             }
@@ -217,7 +245,7 @@ final class Canvas: NSView {
         if let snapped {
             let ring = NSBezierPath(roundedRect:snapped.frame.insetBy(dx:-2,dy:-2),xRadius:5,yRadius:5)
             NSColor.black.setStroke(); ring.lineWidth = 3; ring.stroke()
-            mint.setStroke(); ring.lineWidth = 1.5; ring.stroke()
+            gold.setStroke(); ring.lineWidth = 1.5; ring.stroke()
         }
         let aim = NSBezierPath()
         for d in [-1.0,1.0] {
@@ -227,12 +255,22 @@ final class Canvas: NSView {
         aim.lineWidth = 4
         NSColor.black.setStroke(); aim.stroke()
         aim.lineWidth = 2
-        mint.setStroke(); aim.stroke()
-        let keys = grid.history.isEmpty ? "영역 키" : rows.map { String($0.prefix(grid.columns)) }.joined(separator:"  ")
-        let zoom = grid.history.isEmpty ? "0 확대" : (snapshot == nil ? "M 확대" : "M 원본")
-        let hintKey = grid.history.isEmpty ? "" : "    / 대상"
-        let help = grid.divisible ? "\(keys) 좁히기    ⌃+키 바로 클릭    \(zoom)\(hintKey)" : "방향키 미세 조정"
-        label(notice.isEmpty ? "\(help)    ↵ 클릭    ⌫ 이전    Esc 닫기" : notice,
-              at:CGPoint(x:bounds.midX,y:p.y < 65 ? bounds.height-28 : 50),size:13,color:.white)
+        gold.setStroke(); aim.stroke()
+        var shortcuts = [(String,String)]()
+        if !notice.isEmpty {
+            shortcuts.append(("",notice))
+        } else if grid.divisible {
+            let first = grid.history.isEmpty
+            shortcuts.append((first ? "0" : "M",snapshot == nil ? "확대" : "원본"))
+            if !first { shortcuts.append(("/","대상")) }
+        } else {
+            shortcuts.append(("↑↓←→","미세 조정"))
+        }
+        shortcuts.append(("↵","클릭"))
+        if !grid.history.isEmpty { shortcuts.append(("⌫","이전")) }
+        shortcuts.append(("Esc","닫기"))
+        let guide = ShortcutGuide(shortcuts)
+        guide.draw(in:CGRect(origin:CGPoint(x:bounds.midX-guide.size.width/2,
+                                            y:p.y < 65 ? bounds.height-guide.size.height-12 : 16),size:guide.size))
     }
 }
