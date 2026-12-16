@@ -368,6 +368,38 @@ struct Hint {
         }
     }
 
+    // Ask Chromium for a short list of visible controls without walking the window first.
+    private static func webPreview(_ scope: HintScope, frame: CGRect?, pinched: Set<CFHashCode>) -> WebPreview? {
+        guard let rect = frame?.intersection(scope.screen), !rect.isEmpty,
+              let url = NSRunningApplication(processIdentifier:scope.pid)?.bundleURL,
+              let browser = Bundle(url:url), isChromiumBrowser(browser) else { return nil }
+        let app = AXUIElementCreateApplication(scope.pid)
+        AXUIElementSetMessagingTimeout(app,0.12)
+        var cursor: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app,Float(rect.midX),Float(rect.midY),&cursor) == .success else { return nil }
+        let keys = [kAXRoleAttribute,kAXParentAttribute] as CFArray
+        for _ in 0..<24 {
+            var values: CFArray?
+            guard !Task.isCancelled, let element = cursor,
+                  AXUIElementCopyMultipleAttributeValues(element,keys,[],&values) == .success,
+                  let fields = values as? [AnyObject], fields.count == 2,
+                  CFGetTypeID(fields[1]) == AXUIElementGetTypeID() else { return nil }
+            cursor = (fields[1] as! AXUIElement)
+            guard fields[0] as? String == "AXWebArea" else { continue }
+            guard let parent = cursor, attribute(parent,kAXRoleAttribute) as? String == kAXScrollAreaRole,
+                  related(element,kAXWindowAttribute) == scope.window,
+                  !pinched.contains(CFHash(element)), zoomPage(element) == nil else { return nil }
+            let query: [String:Any] = ["AXSearchKey":["AXLinkSearchKey","AXControlSearchKey","AXButtonSearchKey"],
+                                        "AXVisibleOnly":true,"AXResultsLimit":16,"AXDirection":"AXDirectionNext"]
+            var result: CFTypeRef?
+            guard AXUIElementCopyParameterizedAttributeValue(element,"AXUIElementsForSearchPredicate" as CFString,
+                      query as CFDictionary,&result) == .success,
+                  let controls = result as? [AXUIElement], !controls.isEmpty else { return nil }
+            return WebPreview(area:element,controls:controls)
+        }
+        return nil
+    }
+
     static func scan(_ scope: HintScope, pinched: Set<CFHashCode> = [], preview: @MainActor ([Hint]) -> Void) async -> HintScan? {
         var zoomed = [AXUIElement:ZoomPage]()
         let window = scope.window, screen = scope.screen
@@ -376,7 +408,8 @@ struct Hint {
         AXUIElementSetMessagingTimeout(system,0.12)
         let attributes = [kAXEnabledAttribute,kAXPositionAttribute,kAXSizeAttribute,
                           kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute,kAXIdentifierAttribute] as CFArray
-        let found = await collect(scope,inspect:{ e, webArea, tree in
+        let priority = webPreview(scope,frame:initialFrame,pinched:pinched)
+        let found = await collect(scope,priority:priority,inspect:{ e, webArea, tree in
             let (role,children) = node(e)
             let inWeb = webArea != nil
             if let webArea, role == kAXStaticTextRole {

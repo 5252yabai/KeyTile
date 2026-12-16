@@ -79,11 +79,16 @@ private struct PendingHits {
 }
 
 extension Hint {
+    struct WebPreview {
+        let area: AXUIElement
+        let controls: [AXUIElement]
+    }
+
     enum Hit { case match, child, miss }
 
     // Return nil on cancellation or a change of window/document, never a partial
     // result that the caller could mistake for the current window's final scan.
-    static func collect(_ scope: HintScope,
+    static func collect(_ scope: HintScope, priority: WebPreview? = nil,
                         inspect: (AXUIElement,AXUIElement?,inout HintTree) -> Hint?,
                         probe: (Hint) -> Hit, isCurrent: () -> Bool,
                         preview: @MainActor ([Hint]) -> Void) async -> [Hint]? {
@@ -97,6 +102,9 @@ extension Hint {
         var found = [Hint]()
         var shown = [Hint]()
         var checkedCount = 0
+        var candidates = priority?.controls[...] ?? []
+        var early = [Hint]()
+        var toolbarReady = false
         let clock = ContinuousClock()
         let start = clock.now
         var checkpoint = start + .milliseconds(1200)
@@ -111,7 +119,7 @@ extension Hint {
             // A fast, small window can finish with one-key labels. Otherwise
             // publish confirmed controls without waiting for the whole tree.
             if found.count > checkedCount, now >= nextUpdate,
-               retrying || !shown.isEmpty || found.count > alphabet.count ||
+               toolbarReady || retrying || !shown.isEmpty || found.count > alphabet.count ||
                now >= start + .milliseconds(32) {
                 // A row can still be superseded by a nested link.
                 let batch = unique(found[checkedCount...].filter { $0.webRole != "AXRow" },keeping:shown)
@@ -120,15 +128,47 @@ extension Hint {
                     guard !Task.isCancelled, timed || isCurrent() else { return nil }
                     shown = batch
                     nextUpdate = now + .milliseconds(now < start + .milliseconds(180) ? 32 : 60)
-                    await preview(batch)
+                    await preview(early.isEmpty ? batch : unique(early,keeping:batch))
                     continue
                 }
+            }
+            // The preview must not mark nodes visited or enqueue their descendants.
+            // Yield to the toolbar after the first hit, even on a slow page.
+            if let priority, !retrying, early.count < 10, now < start + .milliseconds(32),
+               (early.isEmpty && now < start + .milliseconds(12)) || toolbarReady,
+               let element = candidates.popFirst() {
+                var scratch = HintTree()
+                guard let hint = inspect(element,priority.area,&scratch),
+                      let role = hint.webRole, role != "AXRow", !Task.isCancelled else { continue }
+                var hit = probe(hint)
+                if hit == .miss && !Task.isCancelled { hit = probe(hint) }
+                if hit == .miss {
+                    try? await clock.sleep(for:.microseconds(750))
+                    guard !Task.isCancelled else { return nil }
+                    hit = probe(hint)
+                }
+                if hit == .match {
+                    early.append(hint)
+                    if early.count == 1 || early.count == 10 || candidates.isEmpty || clock.now >= start + .milliseconds(32) {
+                        guard !Task.isCancelled, isCurrent() else { return nil }
+                        await preview(unique(early,keeping:shown))
+                    }
+                }
+                continue
             }
             if let (element,area) = tree.next() {
                 guard let hint = inspect(element,area,&tree), !Task.isCancelled else { continue }
                 if hint.isPressGroup, let row = tree.row { wrappedRows.insert(row) }
-                let hit = probe(hint)
-                if hit == .match { found.append(hint) }
+                let verified = early.contains { $0.frame == hint.frame && $0.identity == hint.identity }
+                if !verified { early.removeAll { $0.element == hint.element } }
+                let hit = verified ? Hit.match : probe(hint)
+                if hit == .match {
+                    found.append(hint)
+                    if priority != nil && !toolbarReady && hint.webArea == nil {
+                        toolbarReady = true
+                        nextUpdate = now
+                    }
+                }
                 if hit == .miss, hint.retriesHit {
                     let due = clock.now + .microseconds(WebRetry.delay)
                     if hint.isPressGroup || hint.webRole == "AXRow" {

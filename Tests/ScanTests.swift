@@ -183,7 +183,49 @@ func checkScan() async {
     let cancelled = await stopped.value
     precondition(cancelled == nil && count == 2)
     print("Bounded retries, duplicate children, window change and cancellation OK")
+    await checkWebPreview()
     await checkRows()
     checkHintLabels()
     checkZoomPage()
+}
+
+@MainActor
+private func checkWebPreview() async {
+    let fixture = Fixture()
+    let web = fixture.buttons[0]
+    let covered = fixture.buttons[1]
+    let late = fixture.buttons[2]
+    let menu = fixture.toolbar
+    let priority = Hint.WebPreview(area:fixture.root,controls:[web,covered,late])
+    nonisolated func inspect(_ element: AXUIElement, _ area: AXUIElement?, _ tree: inout HintTree) -> Hint? {
+        if element == fixture.root {
+            tree.append([menu],in:nil)
+            tree.append(fixture.buttons,in:fixture.root)
+            return nil
+        }
+        if element == menu {
+            return Hint(element:menu,frame:CGRect(x:0,y:0,width:20,height:20),title:"Toolbar")
+        }
+        return fixture.inspect(element,area,&tree)
+    }
+    var probes = [AXUIElement:Int]()
+    var previews = [[AXUIElement]]()
+    let result = await Hint.collect(fixture.scope,priority:priority,inspect:inspect,probe:{ hint in
+        let e = hint.element
+        probes[e,default:0] += 1
+        if e == covered || (e == late && probes[e]! <= 3) { return .miss }
+        if e == web && probes[e] == 1 { return .miss }
+        return .match
+    },isCurrent:{ true }) { hints in
+        let ids = hints.map(\.element)
+        precondition(!ids.contains(covered) && Set(ids).count == ids.count)
+        previews.append(ids)
+    }
+    precondition(previews.first == [web] && previews.dropFirst().first?.contains(menu) == true)
+    let expected = Set(fixture.buttons + [menu]).subtracting([covered])
+    precondition(result?.count == expected.count && Set(result!.map(\.element)) == expected)
+    let stale = await Hint.collect(fixture.scope,priority:priority,inspect:inspect,probe:{ _ in .match },
+                                   isCurrent:{ false }) { _ in preconditionFailure("Stale web preview") }
+    precondition(stale == nil)
+    print("Web preview, toolbar, covered control and full scan fallback OK")
 }
