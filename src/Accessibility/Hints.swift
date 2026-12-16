@@ -81,14 +81,33 @@ struct Hint {
         webControl(role,subrole:role == "AXRow" ? attribute(element,kAXSubroleAttribute) as? String : nil)
     }
 
-    // A vertical tab strip can group the new-tab button immediately after the tab list.
-    private static func tabBarContainer(_ button: AXUIElement) -> AXUIElement? {
-        guard let buttons = related(button,kAXParentAttribute),
-              let strip = related(buttons,kAXParentAttribute),
-              let parts = attribute(strip,kAXChildrenAttribute) as? [AXUIElement],
-              parts.count == 2, CFEqual(parts[1],buttons),
-              attribute(parts[0],kAXRoleAttribute) as? String == kAXTabGroupRole else { return nil }
-        return related(strip,kAXParentAttribute)
+    // Sibling buttons share the same tab strip. Only cache definitive answers
+    // for this scan; a failed AX read may succeed for the next button.
+    struct TabBarLookup {
+        private enum Result { case ordinary, tabBar(AXUIElement) }
+        private var results = [AXUIElement:Result]()
+
+        mutating func container(for buttons: AXUIElement,
+                                parent: (AXUIElement) -> AXUIElement? = { Hint.related($0,kAXParentAttribute) },
+                                children: (AXUIElement) -> [AXUIElement]? = { Hint.attribute($0,kAXChildrenAttribute) as? [AXUIElement] },
+                                role: (AXUIElement) -> String? = { Hint.attribute($0,kAXRoleAttribute) as? String }) -> AXUIElement? {
+            if let cached = results[buttons] {
+                if case let .tabBar(bar) = cached { return bar }
+                return nil
+            }
+            guard let strip = parent(buttons), let parts = children(strip) else { return nil }
+            // A vertical tab strip can group its new-tab button after the tab list.
+            if parts.count == 2, parts[1] == buttons {
+                guard let kind = role(parts[0]) else { return nil }
+                if kind == kAXTabGroupRole {
+                    guard let bar = parent(strip) else { return nil }
+                    results[buttons] = .tabBar(bar)
+                    return bar
+                }
+            }
+            results[buttons] = .ordinary
+            return nil
+        }
     }
 
     static func rangeBounds(_ element: AXUIElement, _ range: CFRange) -> CGRect? {
@@ -274,8 +293,10 @@ struct Hint {
         if usesPress {
             if isTab, Self.attribute(element,kAXSubroleAttribute) as? String != "AXTabButton" { return false }
             if let tabBar {
+                var fresh = TabBarLookup()
                 guard Self.attribute(element,kAXRoleAttribute) as? String == kAXButtonRole,
-                      let current = Self.tabBarContainer(element), CFEqual(current,tabBar) else { return false }
+                      let buttons = Self.related(element,kAXParentAttribute),
+                      fresh.container(for:buttons) == tabBar else { return false }
             }
             guard Self.bounds(element)?.contains(point) == true else { return false }
         }
@@ -397,16 +418,39 @@ struct Hint {
             guard fields[0] as? String == "AXWebArea" else { continue }
             guard let parent = cursor, attribute(parent,kAXRoleAttribute) as? String == kAXScrollAreaRole,
                   related(element,kAXWindowAttribute) == scope.window,
-                  !pinched.contains(CFHash(element)), zoomPage(element) == nil else { return nil }
-            let query: [String:Any] = ["AXSearchKey":["AXLinkSearchKey","AXControlSearchKey","AXButtonSearchKey"],
-                                        "AXVisibleOnly":true,"AXResultsLimit":16,"AXDirection":"AXDirectionNext"]
-            var result: CFTypeRef?
-            guard AXUIElementCopyParameterizedAttributeValue(element,"AXUIElementsForSearchPredicate" as CFString,
-                      query as CFDictionary,&result) == .success,
-                  let controls = result as? [AXUIElement], !controls.isEmpty else { return nil }
-            return WebPreview(area:element,controls:controls)
+                  !pinched.contains(CFHash(element)) else { return nil }
+            let viewport = bounds(parent)
+            if let viewport, let content = bounds(element),
+               ZoomPage(content:content,viewport:viewport) != nil { return nil }
+            let keys = ["AXLinkSearchKey","AXControlSearchKey","AXButtonSearchKey"]
+            guard let controls = visibleElements(element,keys:keys,limit:16) else { return nil }
+            return WebPreview(area:element,controls:controls,viewport:viewport)
         }
         return nil
+    }
+
+    private static func visibleElements(_ area: AXUIElement, keys: [String], limit: Int) -> [AXUIElement]? {
+        let query: [String:Any] = ["AXSearchKey":keys,"AXVisibleOnly":true,
+                                    "AXResultsLimit":limit,"AXDirection":"AXDirectionNext"]
+        var result: CFTypeRef?
+        guard !Task.isCancelled,
+              AXUIElementCopyParameterizedAttributeValue(area,"AXUIElementsForSearchPredicate" as CFString,
+                  query as CFDictionary,&result) == .success,
+              let elements = result as? [AXUIElement], !elements.isEmpty else { return nil }
+        return elements
+    }
+
+    // Chromium can report the viewport height for the entire document. Sample
+    // the inner quartiles so a clipped header or footer alone won't trigger a search.
+    private static let sampleThreshold = 32
+
+    static func hasClippedRows(count: Int, viewport: CGRect, frame: (Int) -> CGRect?) -> Bool {
+        guard count >= sampleThreshold, !viewport.isEmpty else { return false }
+        for index in [count * 3 / 4, count / 4] {
+            guard let rect = frame(index), rect.width > 0, rect.height <= 1 else { continue }
+            if rect.minY >= viewport.maxY - 1 || rect.maxY <= viewport.minY + 1 { return true }
+        }
+        return false
     }
 
     static func scan(_ scope: HintScope, pinched: Set<CFHashCode> = [], preview: @MainActor ([Hint]) -> Void) async -> HintScan? {
@@ -420,9 +464,13 @@ struct Hint {
         let initialFrame = bounds(window)
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system,0.12)
-        let attributes = [kAXEnabledAttribute,kAXPositionAttribute,kAXSizeAttribute,
-                          kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute,kAXIdentifierAttribute] as CFArray
+        let keys = [kAXEnabledAttribute,kAXPositionAttribute,kAXSizeAttribute,
+                    kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute,kAXIdentifierAttribute]
+        let attributes = keys as CFArray
+        let buttonAttributes = (keys + [kAXParentAttribute]) as CFArray
+        var tabBars = TabBarLookup()
         let priority = webPreview(scope,frame:initialFrame,pinched:pinched)
+        var viewportToSample: CGRect?
         let found = await collect(scope,priority:priority,isolation:isolation,inspect:{ e, webArea, tree in
             let (role,children) = node(e)
             let inWeb = webArea != nil
@@ -433,17 +481,32 @@ struct Hint {
                 }
                 return nil
             }
-            if !inWeb && role == "AXWebArea" {
+            let enteringPage = !inWeb && role == "AXWebArea"
+            if enteringPage {
                 zoomed[e] = zoomPage(e,pinched:pinched.contains(CFHash(e)))
-                tree.append(children,in:e)
-                return nil
+                if priority?.area == e, zoomed[e] == nil { viewportToSample = priority?.viewport }
+            }
+            let area = enteringPage ? e : webArea
+            if let rect = viewportToSample, children.count >= sampleThreshold, let area, priority?.area == area {
+                // At most one extra search per scan, including failures and capped lists.
+                viewportToSample = nil
+                let limit = 4096
+                if hasClippedRows(count:children.count,viewport:rect,frame:{ bounds(children[$0]) }),
+                   let visible = visibleElements(area,keys:["AXAnyTypeSearchKey"],limit:limit),
+                   visible.count < limit {
+                    tree.prioritize(visible,in:area)
+                }
             }
             let semantic = inWeb && webControl(e,role:role)
-            tree.append(children,in:webArea,row:semantic && role == "AXRow" ? e : nil)
+            tree.append(children,in:area,row:semantic && role == "AXRow" ? e : nil)
+            if enteringPage { return nil }
             guard isCandidate(role:role,semantic:semantic,press:supportsPress(e)) else { return nil }
+            let button = !inWeb && role == kAXButtonRole
             var values: CFArray?
-            guard AXUIElementCopyMultipleAttributeValues(e,attributes,[],&values) == .success,
-                  let fields = values as? [AnyObject], fields.count == 7, fields[0] as? Bool == true,
+            if !button || AXUIElementCopyMultipleAttributeValues(e,buttonAttributes,[],&values) != .success {
+                guard AXUIElementCopyMultipleAttributeValues(e,attributes,[],&values) == .success else { return nil }
+            }
+            guard let fields = values as? [AnyObject], fields.count >= 7, fields[0] as? Bool == true,
                   CFGetTypeID(fields[1]) == AXValueGetTypeID(), CFGetTypeID(fields[2]) == AXValueGetTypeID() else { return nil }
             var origin = CGPoint.zero, size = CGSize.zero
             guard AXValueGetValue(fields[1] as! AXValue,.cgPoint,&origin),
@@ -472,9 +535,15 @@ struct Hint {
             let title = fields[3...5].compactMap { $0 as? String }.joined(separator:" ")
             let tab = !inWeb && role == kAXRadioButtonRole &&
                 attribute(e,kAXSubroleAttribute) as? String == "AXTabButton"
+            var tabBar: AXUIElement?
+            if button {
+                let parent = fields.count > 7 && CFGetTypeID(fields[7]) == AXUIElementGetTypeID()
+                    ? (fields[7] as! AXUIElement) : related(e,kAXParentAttribute)
+                if let parent { tabBar = tabBars.container(for:parent) }
+            }
             return Hint(element:e,frame:frame.offsetBy(dx:-screen.minX,dy:-screen.minY),title:title,
                         webRole:semantic ? role : nil,isTab:tab,isPressGroup:role == kAXGroupRole,isLocal:scope.pid == getpid(),
-                        tabBar:!inWeb && role == kAXButtonRole ? tabBarContainer(e) : nil,
+                        tabBar:tabBar,
                         webArea:webArea,identifier:fields[6] as? String)
         },probe:{ hint in
             let point = CGPoint(x:hint.center.x+screen.minX,y:hint.center.y+screen.minY)

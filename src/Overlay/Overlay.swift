@@ -29,7 +29,7 @@ final class Overlay: NSPanel {
 }
 
 // Cache only the label artwork. Positions and targets always come from the current scan.
-private struct Badge: Hashable {
+struct Badge {
     let code: String
     let typed: Int
     let hover: Bool
@@ -71,6 +71,39 @@ private struct Badge: Hashable {
         }
         image.cacheMode = .always
         return image
+    }
+}
+
+final class BadgeCache {
+    private let images = NSCache<NSString,CGImage>()
+
+    init() {
+        images.totalCostLimit = 8 * 1024 * 1024
+    }
+
+    func draw(_ badge: Badge, in rect: CGRect) {
+        guard let graphics = NSGraphicsContext.current else { return }
+        let context = graphics.cgContext
+        let scale = abs(context.ctm.a)
+        let key = "\(scale):\(badge.code):\(badge.typed):\(badge.hover)" as NSString
+        let image: CGImage
+        if let cached = images.object(forKey:key) {
+            image = cached
+        } else {
+            let artwork = badge.image(size:rect.size)
+            var proposed = rect
+            guard let bitmap = artwork.cgImage(forProposedRect:&proposed,context:graphics,hints:nil) else {
+                artwork.draw(in:rect,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+                return
+            }
+            images.setObject(bitmap,forKey:key,cost:bitmap.bytesPerRow * bitmap.height)
+            image = bitmap
+        }
+        context.saveGState()
+        context.translateBy(x:rect.minX,y:rect.maxY)
+        context.scaleBy(x:1,y:-1)
+        context.draw(image,in:CGRect(origin:.zero,size:rect.size))
+        context.restoreGState()
     }
 }
 
@@ -163,7 +196,7 @@ final class Canvas: NSView {
         labeled.filter { $0.0.hasPrefix(prefix) }
     }
 
-    private var badgeImages = [Badge:NSImage]()
+    private let badgeImages = BadgeCache()
 
     private var helpShortcuts: [(String,String)] {
         if let scroll {
@@ -216,9 +249,7 @@ final class Canvas: NSView {
     private func drawHints() {
         for (code,rect) in badges where code.hasPrefix(prefix) {
             let key = Badge(code:code,typed:prefix.count,hover:hover)
-            let target = rect.insetBy(dx:-1,dy:-1)
-            if badgeImages[key] == nil { badgeImages[key] = key.image(size:target.size) }
-            badgeImages[key]?.draw(in:target,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+            badgeImages.draw(key,in:rect.insetBy(dx:-1,dy:-1))
         }
     }
     func label(_ text: String, at point: CGPoint, size: CGFloat, color: NSColor) {

@@ -181,6 +181,10 @@ func checkScan() async {
     precondition(cancelled == nil && count == 2)
     print("Bounded retries, duplicate children, window change and cancellation OK")
     await checkWebPreview()
+    await checkVisibleWebGroups()
+    checkLongPage()
+    checkTabBarLookup()
+    checkBadges()
     await checkRows()
     checkHintLabels()
     checkZoomPage()
@@ -225,4 +229,70 @@ private func checkWebPreview() async {
                                    isCurrent:{ false }) { _ in preconditionFailure("Stale web preview") }
     precondition(stale == nil)
     print("Web preview, toolbar, covered control and full scan fallback OK")
+}
+
+@MainActor
+private func checkVisibleWebGroups() async {
+    let f = Fixture()
+    let visible = Array(f.buttons[55...58])
+    var visited = [AXUIElement]()
+    var firstBatch: [AXUIElement]?
+    let result = await Hint.collect(f.scope, isolation:MainActor.shared, inspect:{ e, area, tree in
+        if e == f.root {
+            tree.prioritize([f.sidebar] + visible, in:e)
+        }
+        return f.inspect(e,area,&tree)
+    },probe:{ hint in
+        visited.append(hint.element)
+        return .match
+    },isCurrent:{ true }) { hints in
+        if firstBatch == nil { firstBatch = hints.map(\.element) }
+    }
+    precondition(firstBatch == visible, "Show verified links before scanning the rest of the page")
+    precondition(visited.prefix(4).elementsEqual([visible[0],visible[3],visible[1],visible[2]]))
+    precondition(visited.count == f.buttons.count && Set(result!.map(\.element)) == Set(f.buttons))
+    print("Visible groups, immediate preview and missing search results OK")
+}
+
+private func checkLongPage() {
+    let viewport = CGRect(x:-1200,y:100,width:1200,height:800)
+    let row = CGRect(x:-1000,y:250,width:120,height:24)
+    let below = CGRect(x:-1000,y:900,width:120,height:0)
+    let above = CGRect(x:-1000,y:100,width:120,height:1)
+    func useSearch(_ frames: [CGRect]) -> Bool {
+        Hint.hasClippedRows(count:frames.count,viewport:viewport) { frames[$0] }
+    }
+    var rows = Array(repeating:row,count:80)
+    precondition(!useSearch(rows))
+    rows[79] = below
+    precondition(!useSearch(rows), "A single clipped footer does not make a long page")
+    rows[60...] = ArraySlice(repeating:below,count:20)
+    precondition(useSearch(rows))
+    rows = Array(repeating:above,count:25) + Array(repeating:row,count:55)
+    precondition(useSearch(rows))
+    precondition(!useSearch(Array(rows.prefix(8))))
+    precondition(!Hint.hasClippedRows(count:100,viewport:viewport) { _ in nil })
+}
+
+private func checkTabBarLookup() {
+    let f = Fixture()
+    let group = f.sidebar, strip = f.root, tabList = f.toolbar, bar = f.buttons[4]
+    var cache = Hint.TabBarLookup()
+    var parts: [AXUIElement]?
+    var reads = 0
+    func lookup(_ group: AXUIElement) -> AXUIElement? {
+        cache.container(for:group, parent:{ $0 == strip ? bar : strip }, children:{ _ in
+            reads += 1
+            return parts
+        },role:{ $0 == tabList ? kAXTabGroupRole : kAXGroupRole })
+    }
+    precondition(lookup(group) == nil)
+    parts = [tabList,group]
+    precondition(lookup(group) == bar && lookup(group) == bar && reads == 2)
+    for _ in 0..<138 { precondition(lookup(f.buttons[5]) == nil) }
+    precondition(reads == 3)
+    cache = Hint.TabBarLookup()
+    parts = [group]
+    precondition(lookup(group) == nil && reads == 4)
+    print("Per-scan new-tab detection, ordinary siblings and transient AX failure OK")
 }

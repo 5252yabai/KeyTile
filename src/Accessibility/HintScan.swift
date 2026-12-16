@@ -15,11 +15,38 @@ struct HintTree {
         var fromEnd = false
     }
     private var groups: ArraySlice<Group> = []
+    private var deferred: ArraySlice<Group> = []
+    private var visible: (area:AXUIElement, elements:Set<AXUIElement>)?
     private var visited = Set<AXUIElement>()
     private(set) var row: AXUIElement?
 
+    // Search results are an ordering hint only. Keep the original tree edges
+    // for row ownership, and visit even the children the renderer omitted.
+    mutating func prioritize(_ elements: [AXUIElement], in area: AXUIElement) {
+        visible = (area,Set(elements))
+    }
+
+    mutating func resumeDeferred() -> Bool {
+        guard groups.isEmpty, !deferred.isEmpty else { return false }
+        visible = nil
+        groups = deferred
+        deferred = []
+        return true
+    }
+
     mutating func append(_ children: [AXUIElement], in area: AXUIElement?, row: AXUIElement? = nil) {
-        if !children.isEmpty { groups.append(Group(children:children[...],area:area,row:row)) }
+        guard !children.isEmpty else { return }
+        guard let visible, area == visible.area else {
+            groups.append(Group(children:children[...],area:area,row:row))
+            return
+        }
+        var first = [AXUIElement](), later = [AXUIElement]()
+        for child in children {
+            if visible.elements.contains(child) { first.append(child) }
+            else { later.append(child) }
+        }
+        if !first.isEmpty { groups.append(Group(children:first[...],area:area,row:row)) }
+        if !later.isEmpty { deferred.append(Group(children:later[...],area:area,row:row)) }
     }
 
     mutating func next() -> (AXUIElement,AXUIElement?)? {
@@ -82,6 +109,7 @@ extension Hint {
     struct WebPreview {
         let area: AXUIElement
         let controls: [AXUIElement]
+        var viewport: CGRect? = nil
     }
 
     enum Hit { case match, child, miss }
@@ -105,6 +133,7 @@ extension Hint {
         var candidates = priority?.controls[...] ?? []
         var early = [Hint]()
         var toolbarReady = false
+        var flushVisible = false
         let clock = ContinuousClock()
         let start = clock.now
         var checkpoint = start + .milliseconds(1200)
@@ -118,9 +147,11 @@ extension Hint {
             }
             // A fast, small window can finish with one-key labels. Otherwise
             // publish confirmed controls without waiting for the whole tree.
-            if found.count > checkedCount, now >= nextUpdate,
-               toolbarReady || retrying || !shown.isEmpty || found.count > alphabet.count ||
-               now >= start + .milliseconds(32) {
+            let ready = toolbarReady || retrying || !shown.isEmpty || found.count > alphabet.count ||
+                now >= start + .milliseconds(32)
+            let publish = flushVisible || (ready && now >= nextUpdate)
+            flushVisible = false
+            if found.count > checkedCount, publish {
                 // A row can still be superseded by a nested link.
                 let batch = unique(found[checkedCount...].filter { $0.webRole != "AXRow" },keeping:shown)
                 checkedCount = found.count
@@ -177,6 +208,10 @@ extension Hint {
                         pending.append(hint,due:due)
                     }
                 }
+            } else if tree.resumeDeferred() {
+                // Don't wait for the next timer tick while reading offscreen nodes.
+                flushVisible = true
+                continue
             } else if !retrying && (!delayed.isEmpty || !pending.isEmpty) {
                 // Show responsive controls before waiting for retries.
                 retrying = true
