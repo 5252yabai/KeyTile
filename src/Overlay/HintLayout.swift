@@ -4,15 +4,36 @@ struct HintLayout {
     let badges: [CGRect]
     let guide: CGRect
 
-    init(_ hints: [Hint], bounds: CGRect, guideSize: CGSize, twoKeys: Bool = false) {
+    static func guideFrame(in bounds: CGRect, size: CGSize, avoiding point: CGPoint? = nil,
+                           targets: [CGRect] = [], compactWidth: CGFloat? = nil) -> CGRect {
+        let inset = bounds.insetBy(dx:16,dy:16)
+        let center = CGRect(x:(inset.midX-size.width/2).rounded(),y:inset.maxY-size.height,
+                            width:size.width,height:size.height)
+        if let point, center.insetBy(dx:-16,dy:-16).contains(point) {
+            return center.offsetBy(dx:0,dy:bounds.minY+40-center.minY)
+        }
+        guard !targets.isEmpty else { return center }
+        // Choose an anchor once from the compact footprint. Expanding help
+        // must not jump from one corner to another as its width changes.
+        let width = compactWidth ?? size.width
+        let anchors: [CGFloat] = [0.5,0,1]
+        func position(_ anchor: CGFloat, _ width: CGFloat) -> CGRect {
+            CGRect(x:(inset.minX+anchor*(inset.width-width)).rounded(),y:center.minY,width:width,height:size.height)
+        }
+        func coverage(_ anchor: CGFloat) -> Int {
+            let rect = position(anchor,width)
+            return targets.filter { $0.intersects(rect) }.count
+        }
+        let best = anchors.min { coverage($0) < coverage($1) }!
+        return position(best,size.width)
+    }
+
+    init(_ hints: [Hint], bounds: CGRect, guideSize: CGSize, twoKeys: Bool = false, compactWidth: CGFloat? = nil) {
         // Code order stays fixed when more controls arrive above the first batch.
         let order = hints.indices.sorted { hints[$0].frame.minY < hints[$1].frame.minY }
         let frames = order.map { hints[$0].frame }
         let safe = bounds.insetBy(dx:3,dy:3)
-        let corners = [safe.minX+9,safe.maxX-guideSize.width-9,safe.midX-guideSize.width/2]
-        let guides = corners.map { CGRect(x:$0,y:safe.maxY-guideSize.height-9,width:guideSize.width,height:guideSize.height) }
-        func coverage(_ r: CGRect) -> Int { frames.filter { $0.intersects(r) }.count }
-        let bar = guides.min { coverage($0) < coverage($1) }!
+        let bar = Self.guideFrame(in:bounds,size:guideSize,targets:frames,compactWidth:compactWidth)
         guide = bar
         var taken = [bar]
         var boxes = Array(repeating:CGRect.zero,count:hints.count)

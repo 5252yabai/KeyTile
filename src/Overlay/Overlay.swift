@@ -83,22 +83,12 @@ struct ScrollDisplay {
 
 final class Canvas: NSView {
     override var isFlipped: Bool { true }
-    private let guideContent = HintGuideView()
-    private var glass: NSView?
+    private let guideContent = ShortcutGuideView()
     private var badges = [(String,CGRect)]()
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil, guideContent.superview == nil else { return }
-        if #available(macOS 26, *) {
-            let glass = NSGlassEffectView()
-            glass.cornerRadius = 15
-            glass.style = .clear
-            glass.isHidden = true
-            addSubview(glass)
-            self.glass = glass
-        }
-        guideContent.isHidden = true
         addSubview(guideContent)
         needsLayout = true
     }
@@ -116,10 +106,25 @@ final class Canvas: NSView {
     private var assigned = [String]()
     var hints = [Hint]() { didSet { displayedScope = nil; assigned = []; updateHints() } }
     var scroll: ScrollDisplay? { didSet { updateHints() } }
-    var hintMode = false { didSet { updateHints() } }
+    var hintMode = false {
+        didSet {
+            if !hintMode {
+                showsDetails = false
+                guideContent.reset()
+            }
+            updateHints()
+        }
+    }
+    private(set) var showsDetails = false { didSet { updateHints() } }
+
+    private var animateHelp = false
+    func toggleHelp() {
+        animateHelp = true
+        showsDetails.toggle()
+        layoutSubtreeIfNeeded()
+    }
     var prefix = "" { didSet { needsDisplay = true } }
     var hover = false { didSet { updateHints() } }
-    var preparingWeb = false { didSet { updateHints() } }
     var loading = false { didSet { updateHints() } }
     var snap: Hint? {
         guard !grid.history.isEmpty, grid.divisible, snapshot == nil, !hintMode else { return nil }
@@ -160,29 +165,52 @@ final class Canvas: NSView {
 
     private var badgeImages = [Badge:NSImage]()
 
+    private var helpShortcuts: [(String,String)] {
+        if let scroll {
+            var actions = [("J","↓"),("K","↑")]
+            if scroll.count > 1 { actions.append(("Tab","\(scroll.index+1)/\(scroll.count)")) }
+            if scroll.frame != nil { actions.append(("D/U","반 화면")) }
+            return actions + [("gg","맨 위"),("⇧G","맨 아래"),("⇧","빠르게")]
+        }
+        var actions = [("",hover ? "라벨 입력으로 포인터 이동" : "라벨 입력으로 클릭")]
+        if !hover { actions.append(("⇧","우클릭")) }
+        actions += [("Space",hover ? "클릭" : "이동"),("⌫","되돌리기")]
+        if NSScreen.screens.count > 1 { actions.append(("Tab","다음 화면")) }
+        return actions
+    }
+
     override func layout() {
         super.layout()
-        glass?.isHidden = !hintMode
-        guideContent.isHidden = !hintMode
-        guard hintMode else { badges = []; return }
-        let entries = labeled
-        let items = entries.map { $0.1 }
-        let status = !notice.isEmpty ? notice : preparingWeb ? "웹 접근성 준비 중…" :
-            loading && hints.isEmpty ? "대상 찾는 중…" : ""
-        let shortcuts: [(String,String)]
-        if !status.isEmpty {
-            shortcuts = [("",status),("Esc","닫기")]
-        } else if hover {
-            shortcuts = [("","포인터 이동"),("Space","클릭"),("Esc","닫기")]
-        } else {
-            shortcuts = [("⇧","우클릭"),("Space","이동"),("Esc","닫기")]
+        badges = []
+        let animate = animateHelp
+        animateHelp = false
+        guard scroll != nil || hintMode else {
+            guideContent.reset()
+            return
         }
-        let guide = ShortcutGuide(shortcuts,onGlass:glass != nil)
-        let layout = HintLayout(items,bounds:bounds,guideSize:guide.size,twoKeys:entries.first?.0.count == 2)
-        badges = entries.indices.map { (entries[$0].0,layout.badges[$0]) }
-        glass?.frame = layout.guide
-        guideContent.frame = layout.guide
-        guideContent.guide = guide
+        let mode: ShortcutGuide.Mode = scroll != nil ? .scroll : hover ? .move : .click
+        let guide = ShortcutGuide(mode:mode,notice:notice,shortcuts:showsDetails ? helpShortcuts : [],
+                                  onGlass:guideContent.onGlass)
+        let frame: CGRect
+        if let scroll {
+            // A manual target must stay clear of the whole bar even before expansion.
+            var clearance = guide.size
+            if scroll.point != nil && !showsDetails {
+                clearance = ShortcutGuide(mode:mode,notice:notice,shortcuts:helpShortcuts,
+                                          onGlass:guideContent.onGlass).size
+            }
+            let anchor = HintLayout.guideFrame(in:bounds,size:clearance,avoiding:scroll.point)
+            frame = CGRect(x:(bounds.midX-guide.size.width/2).rounded(),y:anchor.minY,
+                           width:guide.size.width,height:guide.size.height)
+        } else {
+            let entries = labeled
+            let layout = HintLayout(entries.map { $0.1 },bounds:bounds,guideSize:guide.size,
+                                    twoKeys:entries.first?.0.count == 2,compactWidth:guide.compactWidth)
+            badges = entries.indices.map { (entries[$0].0,layout.badges[$0]) }
+            frame = layout.guide
+        }
+        let searching = scroll.map { $0.count == 0 } ?? (loading && hints.isEmpty)
+        guideContent.show(guide,at:frame,searching:searching && notice.isEmpty,animated:animate)
     }
 
     private func drawHints() {
@@ -216,22 +244,6 @@ final class Canvas: NSView {
             outline.lineWidth = 1.5
             outline.stroke()
         }
-        var items: [(String,String)]
-        if !notice.isEmpty {
-            items = [("",notice)]
-        } else {
-            let title = scroll.count > 1 ? "스크롤 \(scroll.index+1)/\(scroll.count)" : "스크롤"
-            items = [("",title),("J","↓"),("K","↑")]
-            if scroll.count > 1 { items.append(("Tab","영역 변경")) }
-            if scroll.frame != nil { items.append(("D U","반 화면")) }
-            items.append(("gg","맨 위"))
-            items.append(("⇧G","맨 아래"))
-            items.append(("⇧","빠르게"))
-        }
-        items.append(("Esc","닫기"))
-        let guide = ShortcutGuide(items)
-        let y = (scroll.point?.y ?? 0) > bounds.height-75 ? 40 : bounds.height-guide.size.height-20
-        guide.draw(in:CGRect(origin:CGPoint(x:bounds.midX-guide.size.width/2,y:y),size:guide.size))
         if let point = scroll.point { drawCrosshair(point) }
     }
 

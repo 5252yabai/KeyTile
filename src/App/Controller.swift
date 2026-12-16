@@ -180,7 +180,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         scan?.cancel()
         scan = nil
         hintScope = nil
-        canvas.preparingWeb = false
         canvas.loading = false
         canvas.hints = []
         canvas.hintMode = false
@@ -225,11 +224,9 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 }
                 guard !Task.isCancelled else { return }
                 if hints, let startup = webStartup, startup.pid == pid {
-                    canvas.preparingWeb = true
                     await Hint.waitForWeb(scope,since:startup.start)
                     let current = await HintScope.current(pid:pid,screen:frame)
                     guard !Task.isCancelled else { return }
-                    canvas.preparingWeb = false
                     guard current == scope, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                         panel.orderOut(nil)
                         return
@@ -266,7 +263,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                 result = scanned.hints
                 if hints, !scanned.pages.isEmpty {
                     if #available(macOS 14, *), CGPreflightScreenCaptureAccess() {
-                        canvas.notice = "확대 위치 확인 중…"
                         var normal = [AXUIElement]()
                         for (area,page) in scanned.pages {
                             let resolution = await page.resolve(scope)
@@ -443,6 +439,14 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     }
     func key(_ event: NSEvent) {
         guard let screen = target else { return }
+        // The slash key is outside the hint alphabet. Leave grid subdivision intact.
+        if event.keyCode == 44, canvas.hintMode || scrolling != nil,
+           event.modifierFlags.intersection([.control,.option,.command]).isEmpty {
+            guard !event.isARepeat, canvas.notice.isEmpty else { return }
+            scrolling?.stop()
+            canvas.toggleHelp()
+            return
+        }
         if let scrolling { scrollKey(event,session:scrolling); return }
         let code = event.keyCode
         if event.isARepeat && !(123...126).contains(code) { return }

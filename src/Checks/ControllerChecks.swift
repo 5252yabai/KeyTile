@@ -158,7 +158,28 @@ extension Controller {
         print("Top-left hints, sidebar, screen edge and dense layout OK")
         checkHintLabels()
         checkZoomPage()
-        let guide = ShortcutGuide([("Esc","닫기")],onGlass:true)
+        let guide = ShortcutGuide(mode:.click,notice:"",onGlass:true)
+        let centered = HintLayout.guideFrame(in:layoutBounds,size:guide.size)
+        precondition(abs(centered.midX-layoutBounds.midX) <= 0.5)
+        let corner = HintLayout.guideFrame(in:layoutBounds,size:guide.size,
+                                          targets:[centered.insetBy(dx:guide.size.width/2-5,dy:5)])
+        precondition(!corner.contains(CGPoint(x:centered.midX,y:centered.midY)))
+        let aim = CGPoint(x:centered.midX,y:centered.midY)
+        precondition(!HintLayout.guideFrame(in:layoutBounds,size:guide.size,avoiding:aim).contains(aim))
+        func guideFrame() -> CGRect {
+            canvas.layoutSubtreeIfNeeded()
+            let views = canvas.subviews.compactMap { $0 as? ShortcutGuideView }
+            precondition(views.count == 1)
+            let view = views[0]
+            precondition(!view.isHidden && canvas.bounds.contains(view.destination))
+            return view.destination
+        }
+        func checkExpansion(from compact: CGRect) {
+            let expanded = guideFrame()
+            precondition(compact.width < 240 && expanded.width > compact.width)
+            precondition(expanded.height == compact.height && expanded.minY == compact.minY)
+            precondition(abs(expanded.midX-compact.midX) <= 0.5)
+        }
         let rect = CGRect(origin:.zero,size:guide.size)
         for name in [NSAppearance.Name.aqua,.darkAqua] {
             let light = name == .aqua
@@ -239,8 +260,19 @@ extension Controller {
         precondition(checkedPoint == save.center)
         show(screen,hints:true)
         canvas.hints = many
-        press(0); press(44)
+        let compact = guideFrame()
+        canvas.loading = true
+        canvas.hints = []
+        precondition(guideFrame() == compact)
+        canvas.hints = many
+        canvas.loading = false
+        precondition(guideFrame() == compact)
+        press(0); press(44,.shift)
+        precondition(canvas.showsDetails)
+        checkExpansion(from:compact)
         precondition(panel.isVisible && canvas.prefix == "A" && canvas.choices.count == Hint.alphabet.count)
+        press(44)
+        precondition(!canvas.showsDetails && guideFrame() == compact)
         press(51); press(49); press(51)
         precondition(canvas.hintMode && !canvas.hover && canvas.choices.count == many.count)
         press(0); press(1,.shift)
@@ -273,6 +305,21 @@ extension Controller {
         session.targets = [region,region]
         scrolling = session
         canvas.scroll = ScrollDisplay(frame:canvas.bounds,count:2)
+        let scrollingGuide = guideFrame()
+        precondition(scrollingGuide.height == compact.height && scrollingGuide.maxY == compact.maxY)
+        canvas.scroll = ScrollDisplay()
+        precondition(guideFrame() == scrollingGuide)
+        canvas.scroll = ScrollDisplay(frame:canvas.bounds,count:2)
+        precondition(guideFrame() == scrollingGuide)
+        canvas.notice = "스크롤할 창을 찾지 못했습니다"
+        press(44,.shift)
+        precondition(!canvas.showsDetails && guideFrame().height == compact.height)
+        canvas.notice = ""
+        press(5); press(44,.shift)
+        precondition(canvas.showsDetails)
+        checkExpansion(from:scrollingGuide)
+        press(5)
+        precondition(session.movement == nil)
         press(38)
         precondition(session.motion.held == 38)
         panel.sendEvent(NSEvent.keyEvent(with:.keyUp,location:.zero,modifierFlags:[],timestamp:0,
@@ -294,6 +341,8 @@ extension Controller {
         press(125)
         toggleHints()
         precondition(scrolling == nil && session.movement == nil && canvas.hintMode && canvas.choices.isEmpty)
+        precondition(!canvas.showsDetails && guideFrame().height == compact.height)
+        print("Shared shortcut guide, details, input preservation and collision avoidance OK")
         scrolling = session
         canvas.hintMode = false
         toggle()

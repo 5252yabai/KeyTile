@@ -1,6 +1,5 @@
 import AppKit
 import Carbon
-import QuartzCore
 
 struct ScrollMotion {
     // Round cumulative travel, so a tap covers the same distance at 60 and 120 Hz.
@@ -101,44 +100,6 @@ struct ScrollMotion {
     }
 }
 
-// There is only one consumer. A slow accessibility check drops frames instead
-// of queuing wheel input that would outlive a key release or pane change.
-@MainActor
-private final class ScrollFrames: NSObject {
-    let ticks: AsyncStream<TimeInterval>
-    private let continuation: AsyncStream<TimeInterval>.Continuation
-    private var invalidate: (() -> Void)?
-
-    init(screen: NSScreen) {
-        (ticks,continuation) = AsyncStream.makeStream(bufferingPolicy:.bufferingNewest(1))
-        super.init()
-        if #available(macOS 14, *) {
-            let link = screen.displayLink(target:self,selector:#selector(displayFrame(_:)))
-            link.add(to:.main,forMode:.common)
-            invalidate = { link.invalidate() }
-        } else {
-            let timer = Timer(timeInterval:1.0/60,target:self,selector:#selector(frame(_:)),userInfo:nil,repeats:true)
-            RunLoop.main.add(timer,forMode:.common)
-            invalidate = { timer.invalidate() }
-        }
-    }
-
-    @available(macOS 14, *)
-    @objc private func displayFrame(_ link: CADisplayLink) {
-        continuation.yield(link.targetTimestamp)
-    }
-
-    @objc private func frame(_ timer: Timer) {
-        continuation.yield(CACurrentMediaTime())
-    }
-
-    func stop() {
-        invalidate?()
-        invalidate = nil
-        continuation.finish()
-    }
-}
-
 @MainActor
 final class ScrollSession {
     static let marker = Int64.random(in:1...Int64.max)
@@ -199,7 +160,6 @@ extension Controller {
         scrolling = session
         panel.setFrame(screen.frame,display:false,animate:false)
         canvas.scroll = ScrollDisplay()
-        canvas.notice = "스크롤 영역 찾는 중…"
         panel.makeKeyAndOrderFront(nil)
         guard pid != getpid() else { canvas.notice = "스크롤할 창을 먼저 선택하세요"; return }
         guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
@@ -216,7 +176,6 @@ extension Controller {
                 return
             }
             if !Task.isCancelled, manual == nil, let startup = webStartup, startup.pid == pid {
-                canvas.notice = "웹 접근성 준비 중…"
                 await Hint.waitForWeb(scope,since:startup.start)
                 guard !Task.isCancelled else { return }
                 webStartup = nil
@@ -277,7 +236,7 @@ extension Controller {
         guard session.motion.moving, session.movement == nil else { return }
         session.movement = Task { @MainActor in
             guard !Task.isCancelled else { return }
-            let frames = ScrollFrames(screen:screen)
+            let frames = DisplayFrames(screen:screen)
             defer {
                 frames.stop()
                 if !Task.isCancelled { session.movement = nil }
