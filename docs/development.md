@@ -31,6 +31,7 @@ flowchart TD
 | 두 손가락 확대 시 본문 위치 대조와 선택 전 화면 확인 | [ZoomPage.swift](../ZoomPage.swift) |
 | 반투명 라벨 위치, 행 정렬, 충돌 회피 | [HintLayout.swift](../HintLayout.swift) |
 | 앱 식별자와 버전 | [Info.plist](../Info.plist) |
+| 메뉴 막대와 앱 아이콘, README 로고 | [단색 템플릿](../Resources/YodakaTemplate.svg) · [앱 아이콘](../Resources/yodaka.icns) · [로고](media/yodaka.svg) |
 
 ## 동작 경계
 

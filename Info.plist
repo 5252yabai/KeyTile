@@ -4,6 +4,8 @@
 <dict>
 	<key>CFBundleExecutable</key>
 	<string>yodaka</string>
+	<key>CFBundleIconFile</key>
+	<string>yodaka.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>local.leejaeseok.KeyTile</string>
 	<key>CFBundleName</key>

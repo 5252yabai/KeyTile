@@ -293,6 +293,10 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         search.isHidden = true
         canvas.addSubview(search)
         panel.handle = { [weak self] in self?.key($0) }
+        let bird = NSImage(named:"YodakaTemplate")
+        bird?.isTemplate = true
+        bird?.accessibilityDescription = "yodaka"
+        item.button?.image = bird ?? NSImage(systemSymbolName:"square.grid.3x3",accessibilityDescription:"yodaka")
         if checking { check(); return }
         if CommandLine.arguments.contains("--permissions") {
             print("Accessibility=\(AXIsProcessTrusted()) PostEvent=\(CGPreflightPostEventAccess()) ScreenCapture=\(CGPreflightScreenCaptureAccess())")
@@ -334,7 +338,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             EventHotKeyID(signature:0x4B54494C,id:2),GetApplicationEventTarget(),0,&hintHotKey) != noErr {
             hintShortcut = "단축키 등록 실패"
         }
-        item.button?.image = NSImage(systemSymbolName:"square.grid.3x3",accessibilityDescription:"yodaka") ?? NSImage(systemSymbolName:"grid",accessibilityDescription:"yodaka")
         menu()
         print("yodaka \(shortcut)  \(hintShortcut)")
         fflush(stdout)
@@ -723,6 +726,8 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         }
     }
     func check() {
+        precondition(NSImage(named:"YodakaTemplate")?.size == NSSize(width:18,height:18))
+        precondition(item.button?.image?.isTemplate == true)
         for n in 3...5 {
             var g = Grid(bounds:CGRect(x:0,y:0,width:1920,height:1080),columns:n)
             for (r, last) in [35,41,44].enumerated() {

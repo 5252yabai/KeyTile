@@ -1,4 +1,4 @@
-# yodaka
+# <img src="docs/media/yodaka.svg" width="238" alt="yodaka">
 
 macOS 메뉴 막대에서 실행하는 키보드 클릭 도구입니다. 버튼과 링크는 표시된 키로, 캔버스의 한 점은 격자로 선택합니다.
 

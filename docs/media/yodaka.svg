@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="160" viewBox="0 0 680 160" role="img" aria-labelledby="title">
+  <title id="title">yodaka</title>
+  <style>
+    #bird { fill: #191f50 }
+    #name { fill: #101116 }
+    @media (prefers-color-scheme: dark) {
+      #bird { fill: #fff9f1 }
+      #name { fill: #f0f6fc }
+    }
+  </style>
+  <path id="bird" transform="translate(1 1) scale(.386)" d="M0 0 C66 64 130 68 194 134 C217 158 235 171 256 171 C313 171 303 87 380 87 C398 87 414 94 423 107 L452 118 C384 120 379 172 343 239 C293 330 214 404 101 404 Q49 404 0 381 C105 395 190 336 233 240 C114 232 8 126 0 0Z"/>
+  <g id="name" fill-rule="evenodd">
+    <path d="M204 51H231L246 98L260 51H285L254 130Q244 162 211 156V136Q228 140 232 126Z"/>
+    <path d="M319 49C371 49 371 127 319 127C267 127 267 49 319 49ZM319 70C298 70 298 106 319 106C340 106 340 70 319 70Z"/>
+    <path d="M418 21H442V125H419V117Q412 127 397 127C351 127 351 49 397 49Q411 49 418 58ZM403 70C381 70 381 106 403 106C425 106 425 70 403 70Z"/>
+    <path id="a" d="M453 59Q467 49 486 49Q521 49 521 81V125H499V117Q492 127 475 127C441 127 438 79 478 79H498Q497 68 483 68Q471 68 462 74ZM498 94H485C469 94 470 110 483 110Q495 110 498 100Z"/>
+    <path d="M530 21H554V78L575 51H604L575 84L606 125H576L559 100L554 106V125H530Z"/>
+    <use href="#a" x="156"/>
+  </g>
+</svg>
