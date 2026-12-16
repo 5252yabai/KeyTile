@@ -8,6 +8,15 @@ struct ScrollTarget {
     let frame: CGRect
     let point: CGPoint
     let windowBounds: CGRect
+    var nested = false
+    var web = false
+    var textArea: AXUIElement?
+
+    // Only sample the length for a jump. Do not read or retain terminal text.
+    func textLength() async -> Int? {
+        guard !Task.isCancelled, let textArea else { return nil }
+        return Hint.attribute(textArea,kAXNumberOfCharactersAttribute) as? Int
+    }
 
     var manual: Bool { element == nil }
 
@@ -89,22 +98,26 @@ struct ScrollTarget {
             var fallback: AXUIElement?
             var area: AXUIElement?
             var clip = visible
+            var scrollDepth = 0
             for node in path {
                 let role = roles[node] ?? (Hint.attribute(node,kAXRoleAttribute) as? String ?? "")
                 roles[node] = role
                 if role == kAXScrollAreaRole || role == "AXWebArea" {
                     guard let rect = Hint.bounds(node), rect.contains(point) else { continue }
+                    scrollDepth += 1
                     clip = clip.intersection(rect)
                     if area == nil { area = node }
                 } else if fallback == nil && [kAXTextAreaRole,kAXListRole,kAXTableRole,kAXOutlineRole].contains(role) {
                     fallback = node
                 }
             }
-            if let web = area, roles[web] == "AXWebArea" {
+            let isWeb = area.map { roles[$0] == "AXWebArea" } ?? false
+            if isWeb, let web = area {
                 for group in path.prefix(while:{ $0 != web }) where roles[group] == kAXGroupRole {
                     let box = webGroups[group] ?? overflowPane(group,inside:clip) ?? .null
                     webGroups[group] = box
                     if box.contains(point) {
+                        scrollDepth += 1
                         area = group
                         clip = box
                         break
@@ -114,7 +127,9 @@ struct ScrollTarget {
             guard let node = area ?? fallback else { continue }
             if area == nil, let rect = Hint.bounds(node) { clip = clip.intersection(rect) }
             guard clip.width >= 70, clip.height >= 70, clip.contains(point) else { continue }
-            let candidate = ScrollTarget(scope:scope,focus:focus,element:node,frame:clip,point:point,windowBounds:bounds)
+            let textArea = fallback.flatMap { roles[$0] == kAXTextAreaRole ? $0 : nil }
+            let candidate = ScrollTarget(scope:scope,focus:focus,element:node,frame:clip,point:point,
+                                         windowBounds:bounds,nested:scrollDepth > 1,web:isWeb,textArea:textArea)
             if let i = targets.firstIndex(where:{ $0.element == node || $0.frame == clip }) {
                 if candidate.distance < targets[i].distance { targets[i] = candidate }
             } else {
@@ -142,23 +157,43 @@ struct ScrollTarget {
         return list
     }
 
-    enum State { case ready, edge, invalid }
+    struct Bar {
+        let element: AXUIElement
+        let value: Double
+        let low: Double
+        let high: Double
 
-    func state(for delta: Int32) async -> State {
+        func end(for delta: Int32) -> Double { delta > 0 ? low : high }
+
+        func jump(_ delta: Int32) -> Bool {
+            let key = kAXValueAttribute as CFString
+            return AXUIElementSetAttributeValue(element,key,NSNumber(value:end(for:delta))) == .success
+        }
+    }
+
+    enum State { case ready(Bar?), edge, invalid }
+
+    func state(for delta: Int32, bar: Bar?) -> State {
+        // Only stop scroll chaining to an enclosing pane. At the outermost
+        // level a terminal can route the wheel to a TUI while its bar stays put.
+        if nested, let bar, bar.value == bar.end(for:delta) { return .edge }
+        return .ready(bar)
+    }
+
+    func state(for delta: Int32, jumping: Bool) async -> State {
         guard !Task.isCancelled, Hint.focusedWindow(scope.pid) == scope.window,
               Hint.bounds(scope.window) == windowBounds,
               Hint.document(scope.window) == scope.document, Self.focused(scope.pid) == focus,
               let leaf = Self.hit(point,in:scope) else { return .invalid }
-        guard let element else { return .ready }
+        guard let element else { return .ready(nil) }
         guard let rect = Hint.bounds(element), rect.contains(point),
               Self.ancestors(of:leaf,in:scope.window).contains(element) else { return .invalid }
-        if let bar = Hint.related(element,kAXVerticalScrollBarAttribute),
-           let value = Hint.attribute(bar,kAXValueAttribute) as? Double {
-            // AppKit scroll bars expose a normalized value without min/max.
-            let low = Hint.attribute(bar,kAXMinValueAttribute) as? Double ?? 0
-            let high = Hint.attribute(bar,kAXMaxValueAttribute) as? Double ?? 1
-            if low < high && (delta > 0 ? value == low : value == high) { return .edge }
-        }
-        return .ready
+        guard nested || jumping, let bar = Hint.related(element,kAXVerticalScrollBarAttribute),
+              let value = Hint.attribute(bar,kAXValueAttribute) as? Double else { return .ready(nil) }
+        // AppKit scroll bars expose a normalized value without min/max.
+        let low = Hint.attribute(bar,kAXMinValueAttribute) as? Double ?? 0
+        let high = Hint.attribute(bar,kAXMaxValueAttribute) as? Double ?? 1
+        guard low < high, (low...high).contains(value) else { return .ready(nil) }
+        return state(for:delta,bar:Bar(element:bar,value:value,low:low,high:high))
     }
 }

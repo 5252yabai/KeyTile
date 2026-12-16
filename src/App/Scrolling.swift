@@ -1,44 +1,141 @@
 import AppKit
 import Carbon
+import QuartzCore
 
 struct ScrollMotion {
+    // Round cumulative travel, so a tap covers the same distance at 60 and 120 Hz.
+    private struct Step {
+        let distance: Int32
+        enum Curve { case line, page, instant }
+        let curve: Curve
+        var elapsed: TimeInterval = 0
+        var sent: Int32 = 0
+        var brake: TimeInterval?
+
+        mutating func advance(_ dt: TimeInterval, holding: Bool) -> Int32 {
+            // Reach 600 points/s in 40 ms. A tap eases to the same endpoint
+            // as the initial 120 ms of a hold, without jumping on key-up.
+            if !holding && brake == nil { brake = max(0.06,elapsed) }
+            elapsed += dt
+            let progress: Double
+            switch curve {
+            case .instant:
+                progress = 1
+            case .page:
+                let x = min(1,elapsed/0.22)
+                progress = x*x*(3-2*x)
+            case .line:
+                if elapsed < 0.04 {
+                    progress = 0.2 * pow(elapsed/0.04,2)
+                } else if let brake, elapsed > brake, brake < ScrollMotion.rampDuration {
+                    let remaining = ScrollMotion.rampDuration-brake
+                    let x = min(1,(elapsed-brake)/(2*remaining))
+                    progress = 1 - 10*remaining*(1-x)*(1-x)
+                } else {
+                    progress = min(1,10*(elapsed-0.02))
+                }
+            }
+            let next = Int32((Double(distance)*progress).rounded())
+            defer { sent = next }
+            return next - sent
+        }
+    }
+
+    private static let rampDuration = 0.12
+    private var steps = [Step]()
+    private var remainder = 0.0
     private(set) var held: UInt16?
     private(set) var direction: Int32 = 0
-    private(set) var repeating = false
-
-    mutating func stop() { self = ScrollMotion() }
+    var cruising: Bool { steps.isEmpty && held != nil }
+    var moving: Bool { !steps.isEmpty || held != nil }
 
     mutating func release(_ code: UInt16) {
-        if code == held { stop() }
+        if code == held { held = nil }
     }
 
-    // Only a fresh press can start movement. Repeats from the entry shortcut
-    // or a previous pane must never start a new gesture.
-    mutating func press(_ code: UInt16, repeated: Bool, fast: Bool, height: CGFloat?) -> Int32? {
-        if repeated {
-            if held == code { repeating = true }
-            return nil
-        }
-        let sign: Int32
+    static func direction(for code: UInt16) -> Int32? {
         switch Int(code) {
-        case kVK_ANSI_J,kVK_DownArrow: sign = -1
-        case kVK_ANSI_K,kVK_UpArrow: sign = 1
-        case kVK_ANSI_D,kVK_ANSI_U:
-            stop()
-            guard let height else { return nil }
-            return (code == kVK_ANSI_D ? -1 : 1) * Int32((height/2).rounded())
-        default: return nil
+        case kVK_ANSI_J,kVK_DownArrow,kVK_ANSI_D: -1
+        case kVK_ANSI_K,kVK_UpArrow,kVK_ANSI_U: 1
+        default: nil
         }
-        held = code
-        direction = sign
-        repeating = false
-        return sign * (fast ? 120 : 60)
     }
 
-    func tick(elapsed: TimeInterval, fast: Bool) -> Int32 {
-        guard repeating else { return 0 }
-        let speed: Double = fast ? 1200 : 600
-        return direction * Int32((min(0.04,max(0,elapsed))*speed).rounded())
+    mutating func press(_ code: UInt16, fast: Bool, height: CGFloat?, animated: Bool, continuous: Bool) {
+        guard let sign = Self.direction(for:code) else { return }
+        let page = code == kVK_ANSI_D || code == kVK_ANSI_U
+        let distance: Int32
+        if page {
+            guard let height else { return }
+            distance = Int32((height/2).rounded())
+        } else {
+            distance = fast ? 120 : 60
+        }
+        if direction != sign { self = ScrollMotion() }
+        direction = sign
+        held = !page && continuous ? code : nil
+        let curve: Step.Curve = animated ? (page ? .page : .line) : .instant
+        steps.append(Step(distance:sign*distance,curve:curve))
+    }
+
+    mutating func tick(elapsed: TimeInterval, fast: Bool) -> Int32 {
+        let dt = min(0.032,max(0,elapsed))
+        var delta: Int32 = 0
+        var cruiseTime = dt
+        if let latest = steps.last {
+            // The last frame of the ramp can also contain part of the cruise.
+            // Carry that fraction through instead of leaving a short step.
+            cruiseTime = min(dt,max(0,latest.elapsed + dt - Self.rampDuration))
+            for i in steps.indices {
+                delta += steps[i].advance(dt,holding:held != nil && i == steps.count-1)
+            }
+            let holding = held != nil
+            steps.removeAll { $0.sent == $0.distance && (!holding || $0.elapsed >= Self.rampDuration) }
+        }
+        if held != nil && cruiseTime > 0 {
+            let travel = cruiseTime * (fast ? 1200 : 600) + remainder
+            remainder = travel - travel.rounded()
+            delta += direction * Int32(travel.rounded())
+        }
+        return delta
+    }
+}
+
+// There is only one consumer. A slow accessibility check drops frames instead
+// of queuing wheel input that would outlive a key release or pane change.
+@MainActor
+private final class ScrollFrames: NSObject {
+    let ticks: AsyncStream<TimeInterval>
+    private let continuation: AsyncStream<TimeInterval>.Continuation
+    private var invalidate: (() -> Void)?
+
+    init(screen: NSScreen) {
+        (ticks,continuation) = AsyncStream.makeStream(bufferingPolicy:.bufferingNewest(1))
+        super.init()
+        if #available(macOS 14, *) {
+            let link = screen.displayLink(target:self,selector:#selector(displayFrame(_:)))
+            link.add(to:.main,forMode:.common)
+            invalidate = { link.invalidate() }
+        } else {
+            let timer = Timer(timeInterval:1.0/60,target:self,selector:#selector(frame(_:)),userInfo:nil,repeats:true)
+            RunLoop.main.add(timer,forMode:.common)
+            invalidate = { timer.invalidate() }
+        }
+    }
+
+    @available(macOS 14, *)
+    @objc private func displayFrame(_ link: CADisplayLink) {
+        continuation.yield(link.targetTimestamp)
+    }
+
+    @objc private func frame(_ timer: Timer) {
+        continuation.yield(CACurrentMediaTime())
+    }
+
+    func stop() {
+        invalidate?()
+        invalidate = nil
+        continuation.finish()
     }
 }
 
@@ -51,8 +148,22 @@ final class ScrollSession {
     var motion = ScrollMotion()
     var movement: Task<Void,Never>?
 
+    private var firstG: TimeInterval?
+
+    func jumpDirection(for key: UInt16, shifted: Bool, at time: TimeInterval) -> Int32? {
+        let previous = firstG
+        firstG = nil
+        guard key == kVK_ANSI_G else { return nil }
+        stop()
+        if shifted { return -1 }
+        if let previous, (0...0.8).contains(time-previous) { return 1 }
+        firstG = time
+        return nil
+    }
+
     func stop() {
-        motion.stop()
+        firstG = nil
+        motion = ScrollMotion()
         movement?.cancel()
         movement = nil
     }
@@ -148,52 +259,122 @@ extension Controller {
             }
             return
         }
-        let wasRepeating = session.motion.repeating
-        let step = session.motion.press(code,repeated:event.isARepeat,fast:flags.contains(.shift),
-                                        height:region.manual ? nil : region.frame.height)
-        if let step {
-            session.movement?.cancel()
+        // Ignore repeats from the entry hotkey and any previously selected pane.
+        guard !event.isARepeat else { return }
+        if let direction = session.jumpDirection(for:code,shifted:flags.contains(.shift),at:event.timestamp) {
             session.movement = Task { @MainActor in
-                _ = await sendScroll(step,to:region,session:session)
+                defer { if !Task.isCancelled { session.movement = nil } }
+                await jump(direction,in:region,session:session)
             }
-        } else if !wasRepeating && session.motion.repeating {
-            session.movement?.cancel()
-            session.movement = Task { @MainActor in
-                var previous = ProcessInfo.processInfo.systemUptime - 1.0/60
-                while !Task.isCancelled, session.motion.held == code,
-                      CGEventSource.keyState(.combinedSessionState,key:code) {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    let flags = NSEvent.modifierFlags
-                    guard flags.intersection([.command,.control,.option]).isEmpty else { break }
-                    let delta = session.motion.tick(elapsed:now-previous,fast:flags.contains(.shift))
-                    previous = now
-                    guard await sendScroll(delta,to:region,session:session) else { break }
-                    let remaining = 1.0/60 - (ProcessInfo.processInfo.systemUptime-now)
-                    if remaining > 0 { try? await Task.sleep(for:.seconds(remaining)) }
+            return
+        }
+        guard let sign = ScrollMotion.direction(for:code), let screen = target else { return }
+        if sign != session.motion.direction { session.stop() }
+        let delay = NSEvent.keyRepeatDelay
+        session.motion.press(code,fast:flags.contains(.shift),height:region.manual ? nil : region.frame.height,
+                             animated:!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                             continuous:delay > 0 && delay < 2)
+        guard session.motion.moving, session.movement == nil else { return }
+        session.movement = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            let frames = ScrollFrames(screen:screen)
+            defer {
+                frames.stop()
+                if !Task.isCancelled { session.movement = nil }
+            }
+            var previous: TimeInterval?
+            for await now in frames.ticks {
+                guard !Task.isCancelled, scrolling === session, panel.isKeyWindow else { return }
+                let flags = NSEvent.modifierFlags
+                guard flags.intersection([.command,.control,.option]).isEmpty else { session.stop(); return }
+                if let key = session.motion.held, !CGEventSource.keyState(.combinedSessionState,key:key) {
+                    session.motion.release(key)
                 }
-                if !Task.isCancelled { session.motion.stop() }
+                let elapsed = previous.map { now-$0 } ?? 1.0/Double(max(60,screen.maximumFramesPerSecond))
+                let delta = session.motion.tick(elapsed:elapsed,fast:flags.contains(.shift))
+                previous = now
+                if delta != 0 {
+                    guard await sendScroll(delta,to:region,session:session) else { return }
+                }
+                if !session.motion.moving { return }
             }
         }
     }
 
-    private func sendScroll(_ delta: Int32, to region: ScrollTarget, session: ScrollSession) async -> Bool {
-        guard !Task.isCancelled else { return false }
+    private func checkedState(_ delta: Int32, in region: ScrollTarget, session: ScrollSession,
+                              jumping: Bool) async -> ScrollTarget.State {
+        guard !Task.isCancelled else { return .invalid }
         let started = ContinuousClock.now
-        let state = await region.state(for:delta)
-        guard !Task.isCancelled, scrolling === session, panel.isKeyWindow else { return false }
-        guard ContinuousClock.now - started < .milliseconds(200), state != .invalid,
+        let state = await region.state(for:delta,jumping:jumping)
+        guard !Task.isCancelled, scrolling === session, panel.isKeyWindow else { return .invalid }
+        guard NSEvent.modifierFlags.intersection([.command,.control,.option]).isEmpty else {
+            session.stop()
+            return .invalid
+        }
+        guard ContinuousClock.now - started < .milliseconds(200),
               NSWorkspace.shared.frontmostApplication?.processIdentifier == region.scope.pid else {
             panel.orderOut(nil)
-            return false
+            return .invalid
         }
-        guard state == .ready, let wheel = ScrollSession.wheel(delta,at:region.point) else {
-            session.motion.stop()
-            return false
+        switch state {
+        case .invalid: panel.orderOut(nil)
+        case .edge: session.stop()
+        case .ready: break
         }
+        return state
+    }
+
+    private func sendScroll(_ delta: Int32, to region: ScrollTarget, session: ScrollSession) async -> Bool {
+        guard case .ready = await checkedState(delta,in:region,session:session,jumping:false) else { return false }
+        return postWheel(delta,to:region)
+    }
+
+    @discardableResult
+    private func postWheel(_ delta: Int32, to region: ScrollTarget) -> Bool {
+        guard let wheel = ScrollSession.wheel(delta,at:region.point) else { return false }
         if !checking {
             wheel.post(tap:.cgSessionEventTap)
             lastScroll = .now
         }
         return true
+    }
+
+    private func jump(_ direction: Int32, in region: ScrollTarget, session: ScrollSession) async {
+        guard case .ready(let bar) = await checkedState(direction,in:region,session:session,jumping:true),
+              !checking else { return }
+        if region.web {
+            // One wheel event keeps the jump aimed at the selected overflow pane.
+            postWheel(direction * 300_000,to:region)
+            return
+        }
+        if let bar {
+            // A writable terminal scrollbar can control unrelated scrollback.
+            // Confirm the selected content actually moves it before setting it.
+            guard postWheel(direction * 60,to:region) else { return }
+            try? await Task.sleep(for:.milliseconds(75))
+            guard case .ready(let current) = await checkedState(direction,in:region,session:session,jumping:true),
+                  let current, current.element == bar.element else { return }
+            if direction > 0 ? current.value < bar.value : current.value > bar.value {
+                if current.value == current.end(for:direction) { return }
+                if current.jump(direction) { lastScroll = .now; return }
+            }
+        }
+        // Terminals can turn wheel notches into individual keys, and may
+        // only refresh AX character counts after scrolling pauses. Wait for
+        // that refresh before extending the burst. Never queue a long jump.
+        let deadline = ContinuousClock.now + .seconds(1)
+        func burst(_ count: Int, points: Int32) async -> Bool {
+            for i in 0..<count {
+                if i > 0 { try? await Task.sleep(for:.milliseconds(35)) }
+                guard ContinuousClock.now < deadline,
+                      await sendScroll(direction * points,to:region,session:session) else { return false }
+            }
+            return true
+        }
+        let initial = await region.textLength()
+        guard await burst(4,points:1500), let initial else { return }
+        try? await Task.sleep(for:.milliseconds(320))
+        guard let length = await region.textLength(), length != initial else { return }
+        _ = await burst(7,points:3000)
     }
 }

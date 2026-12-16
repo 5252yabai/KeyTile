@@ -48,7 +48,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         panel.handle = { [weak self] in self?.key($0) }
         panel.releaseKey = { [weak self] code in
             guard let session = self?.scrolling, session.motion.held == code else { return }
-            if session.motion.repeating { session.stop() }
+            if session.motion.cruising { session.stop() }
             else { session.motion.release(code) }
         }
         if checking { check(); return }

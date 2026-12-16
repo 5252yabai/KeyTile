@@ -3,24 +3,66 @@ import AppKit
 @MainActor
 func checkScrolling() {
     var motion = ScrollMotion()
-    func key(_ code: UInt16, repeatKey: Bool = false, fast: Bool = false) -> Int32? {
-        motion.press(code,repeated:repeatKey,fast:fast,height:480)
+    func press(_ code: UInt16, fast: Bool = false, height: CGFloat? = 480, animated: Bool = true) {
+        motion.press(code,fast:fast,height:height,animated:animated,continuous:true)
     }
-    precondition(key(38,repeatKey:true) == nil && !motion.repeating)
-    precondition(key(38) == -60 && motion.tick(elapsed:0.02,fast:false) == 0)
-    precondition(key(38,repeatKey:true) == nil && motion.repeating)
-    precondition(motion.tick(elapsed:0.02,fast:false) == -12)
-    precondition(motion.tick(elapsed:0.02,fast:true) == -24)
-    precondition(motion.tick(elapsed:2,fast:false) == -24)
-    precondition(key(40,fast:true) == 120 && !motion.repeating)
+    func finish(_ hz: Double) -> [Int32] {
+        var values = [Int32]()
+        while motion.moving {
+            precondition(values.count < 100)
+            values.append(motion.tick(elapsed:1/hz,fast:false))
+        }
+        return values
+    }
+    for hz: Double in [60,90,120,144] {
+        press(38)
+        motion.release(38)
+        let tap = finish(hz)
+        precondition(tap.count > 4 && tap.max()! <= 0 && tap.min()! >= -11 && tap.reduce(0,+) == -60)
+        press(40,fast:true)
+        motion.release(40)
+        precondition(finish(hz).reduce(0,+) == 120)
+        for code: UInt16 in [2,32] {
+            press(code)
+            let page = finish(hz)
+            precondition(page.count > 8 && page.reduce(0,+) == (code == 2 ? -240 : 240))
+        }
+        press(125)
+        let hold = (0..<Int(hz)).map { _ in motion.tick(elapsed:1/hz,fast:false) }
+        precondition(motion.cruising && hold.reduce(0,+) == -588)
+        precondition(hold.dropFirst(5).allSatisfy { $0 < 0 })
+        precondition(motion.tick(elapsed:0.02,fast:true) == -24)
+        precondition(abs(motion.tick(elapsed:2,fast:false)) <= 20)
+        motion.release(125)
+        precondition(!motion.moving && motion.tick(elapsed:0.02,fast:false) == 0)
+    }
+    // Releasing partway through the initial ramp cannot skip or add distance.
+    for releaseFrame in 0...7 {
+        press(38)
+        let first = (0..<releaseFrame).map { _ in motion.tick(elapsed:1/60,fast:false) }
+        motion.release(38)
+        let values = first + finish(60)
+        precondition(values.reduce(0,+) == -60 && values.allSatisfy { $0 >= -11 && $0 <= 0 })
+    }
+    press(2,height:nil)
+    precondition(!motion.moving)
+    press(38)
+    let start = motion.tick(elapsed:0.02,fast:false)
     motion.release(38)
-    precondition(motion.held == 40)
-    motion.release(40)
-    precondition(motion.held == nil)
-    precondition(key(125) == -60 && key(126) == 60)
-    precondition(key(2) == -240 && key(32) == 240 && motion.held == nil)
-    precondition(motion.press(2,repeated:false,fast:false,height:nil) == nil)
-
+    press(38)
+    motion.release(38)
+    precondition(start + finish(60).reduce(0,+) == -120)
+    press(2)
+    precondition(motion.tick(elapsed:0.02,fast:false) < 0)
+    press(126)
+    motion.release(38)
+    precondition(motion.held == 126)
+    motion.release(126)
+    precondition(finish(60).reduce(0,+) == 60)
+    press(2,animated:false)
+    precondition(motion.tick(elapsed:0.01,fast:false) == -240 && !motion.moving)
+    motion.press(38,fast:false,height:nil,animated:true,continuous:false)
+    precondition(finish(60).reduce(0,+) == -60)
     let scope = HintScope(pid:740000,screen:CGRect(x:-900,y:100,width:900,height:800),
                           window:AXUIElementCreateApplication(740000))
     func region(_ id: pid_t, _ x: Int, _ width: Int, _ height: Int) -> ScrollTarget {
@@ -40,11 +82,34 @@ func checkScrolling() {
     precondition(session.selected?.element == left.element)
     session.targets = ScrollTarget.ordered(panes,focusedPath:[editor.element!])
     precondition(session.selected?.element == main.element)
-    _ = session.motion.press(38,repeated:false,fast:false,height:nil)
+    session.motion.press(38,fast:false,height:nil,animated:true,continuous:true)
     session.cycle(backwards:true)
     precondition(session.motion.held == nil && session.index == 2)
     session.cycle(backwards:false)
     precondition(session.selected?.element == main.element)
+    func key(_ time: Double, _ code: UInt16 = 5, shift: Bool = false) -> Int32? {
+        session.jumpDirection(for:code,shifted:shift,at:time)
+    }
+    precondition(key(0) == nil && key(0.25) == 1)
+    precondition(key(1,shift:true) == -1)
+    precondition(key(2) == nil && key(3) == nil && key(3.1,38) == nil && key(3.2) == nil)
+    session.cycle(backwards:false)
+    precondition(key(3.3) == nil && key(3.4,shift:true) == -1 && key(3.5) == nil)
+    session.stop()
+    precondition(key(3.6) == nil)
+
+    // A terminal can report a pinned scrollbar at either end, while the
+    // foreground program still consumes both wheel directions.
+    var nested = main
+    nested.nested = true
+    for sign: Int32 in [-1,1] {
+        let bar = ScrollTarget.Bar(element:main.element!,value:sign > 0 ? 0 : 1,low:0,high:1)
+        guard case .ready = main.state(for:sign,bar:bar),
+              case .edge = nested.state(for:sign,bar:bar),
+              case .ready = nested.state(for:-sign,bar:bar) else { preconditionFailure() }
+        let jump = ScrollSession.wheel(sign * 300_000,at:main.point)!
+        precondition(NSEvent(cgEvent:jump)?.scrollingDeltaY == CGFloat(sign) * 300_000)
+    }
     let wheel = ScrollSession.wheel(-60,at:main.point)!
     precondition(wheel.location == main.point && wheel.flags.isEmpty)
     precondition(wheel.getIntegerValueField(.eventSourceUserData) == ScrollSession.marker)

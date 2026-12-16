@@ -224,6 +224,8 @@ final class Canvas: NSView {
             items = [("",title),("J","↓"),("K","↑")]
             if scroll.count > 1 { items.append(("Tab","영역 변경")) }
             if scroll.frame != nil { items.append(("D U","반 화면")) }
+            items.append(("gg","맨 위"))
+            items.append(("⇧G","맨 아래"))
             items.append(("⇧","빠르게"))
         }
         items.append(("Esc","닫기"))
