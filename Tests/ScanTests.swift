@@ -163,8 +163,8 @@ func checkScan() async {
         attempts[hint.element,default:0] += 1
         return hint.element == fixture.buttons[0] ? .miss : .child
     },isCurrent:{ true }) { _ in preconditionFailure("Published unverified control") }
-    precondition(limited?.isEmpty == true && attempts.count == 138 && attempts[fixture.buttons[0]] == 4)
-    precondition(attempts.values.reduce(0,+) == 141)
+    precondition(limited?.isEmpty == true && attempts.count == 138 && attempts[fixture.buttons[0]] == 5)
+    precondition(attempts.values.reduce(0,+) == 142)
 
     var current = true
     var count = 0

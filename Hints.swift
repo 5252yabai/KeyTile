@@ -144,23 +144,27 @@ struct Hint {
 
     struct WebRetry {
         static let delay = 10_000
-        let final: ContinuousClock.Instant
-        var due: ContinuousClock.Instant
+        private let final: ContinuousClock.Instant
+        private var middle: ContinuousClock.Instant?
+        private(set) var due: ContinuousClock.Instant
 
         init(start: ContinuousClock.Instant) {
             due = start + .milliseconds(2)
+            middle = start + .milliseconds(4)
             final = start + .microseconds(Self.delay)
         }
 
         init(groupStart: ContinuousClock.Instant) {
+            due = groupStart + .milliseconds(2)
+            middle = groupStart + .milliseconds(7)
             final = groupStart + .milliseconds(20)
-            due = final
         }
 
-        // Only a successful early probe can skip the original 10 ms check.
+        // Keep the last check anchored to the start, even if an earlier probe was slow.
         mutating func retryAfterMiss() -> Bool {
             guard due < final else { return false }
-            due = final
+            due = middle ?? final
+            middle = nil
             return true
         }
     }

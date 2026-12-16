@@ -79,11 +79,23 @@ func checkRows() async {
     }
 
     let blocked = list.groups[9]
+    let late = list.groups[10]
+    var blockedChecks = 0
+    var lateChecks = 0
     let visible = await Hint.collect(list.scope,inspect:list.inspect,probe:{ hint in
-        hint.element == blocked ? list.hit(hint,list.overlay) : .match
+        if hint.element == blocked {
+            blockedChecks += 1
+            return list.hit(hint,list.overlay)
+        }
+        if hint.element == late {
+            lateChecks += 1
+            if lateChecks < 5 { return .miss }
+        }
+        return .match
     },isCurrent:{ true }) { batch in
         precondition(!batch.contains { $0.element == blocked || $0.webRole == "AXRow" })
     }
+    precondition(blockedChecks == 6 && lateChecks == 5)
     precondition(visible?.count == 31 && Set(visible!.map(\.element)) == expected.subtracting([blocked]))
     let stopped = Task {
         await Hint.collect(list.scope,inspect:list.inspect,probe:{ hint in
