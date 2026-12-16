@@ -21,17 +21,19 @@ flowchart TD
     G -->|변경됨| J[실행 중단]
 ```
 
-| 변경할 동작 | 시작 파일 |
+## 코드 위치
+
+| 폴더 | 역할과 시작 파일 |
 | --- | --- |
-| 전역 키, 격자, 확대, 마우스 이벤트, 자체 검사 | [main.swift](../main.swift) |
-| 사전 탐색 공유, 캐시 만료와 무효화 | [HintCache.swift](../HintCache.swift) |
-| 트리 순회, 영역별 확인 순서와 중간 결과 전송 | [HintScan.swift](../HintScan.swift) |
-| 후보 수집, 웹 역할 판별, 대상 식별과 실행 전 검증 | [Hints.swift](../Hints.swift) |
-| 다시 열 때 라벨 유지, 늦게 도착할 대상의 키 예약 | [HintLabels.swift](../HintLabels.swift) |
-| 두 손가락 확대 시 본문 위치 대조와 선택 전 화면 확인 | [ZoomPage.swift](../ZoomPage.swift) |
-| 반투명 라벨 위치, 행 정렬, 충돌 회피 | [HintLayout.swift](../HintLayout.swift) |
-| 앱 식별자와 버전 | [Info.plist](../Info.plist) |
-| 메뉴 막대와 앱 아이콘, README 로고 | [단색 템플릿](../Resources/YodakaTemplate.svg) · [앱 아이콘](../Resources/yodaka.icns) · [로고](media/yodaka.svg) |
+| [src/App](../src/App) | 앱 시작은 [main.swift](../src/App/main.swift), 전역 단축키·메뉴·클릭 처리는 [Controller.swift](../src/App/Controller.swift) |
+| [src/Accessibility](../src/Accessibility) | 대상 판별과 실행 전 검증은 [Hints.swift](../src/Accessibility/Hints.swift), 트리 순회는 [HintScan.swift](../src/Accessibility/HintScan.swift), 사전 탐색과 캐시는 [HintCache.swift](../src/Accessibility/HintCache.swift), 웹 확대 보정은 [ZoomPage.swift](../src/Accessibility/ZoomPage.swift) |
+| [src/Overlay](../src/Overlay) | 패널과 라벨 그리기는 [Overlay.swift](../src/Overlay/Overlay.swift), 격자 분할은 [Grid.swift](../src/Overlay/Grid.swift), 키 배정은 [HintLabels.swift](../src/Overlay/HintLabels.swift), 배치는 [HintLayout.swift](../src/Overlay/HintLayout.swift) |
+| [src/Checks](../src/Checks) | 빌드한 앱이 `--check`로 실행하는 [자체 검사](../src/Checks/ControllerChecks.swift) |
+| [Tests](../Tests) | 패널을 열지 않고 실행하는 탐색·목록 테스트 |
+| [Resources](../Resources) | [메뉴 막대 아이콘](../Resources/YodakaTemplate.svg)과 [앱 아이콘](../Resources/yodaka.icns) |
+| [scripts](../scripts) | 테스트와 릴리스 스크립트 |
+
+앱 식별자와 버전은 [Info.plist](../Info.plist), README 로고는 [docs/media/yodaka.svg](media/yodaka.svg)에서 관리합니다.
 
 ## 동작 경계
 
