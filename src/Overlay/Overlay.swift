@@ -170,7 +170,7 @@ final class Canvas: NSView {
             var actions = [("J","↓"),("K","↑")]
             if scroll.count > 1 { actions.append(("Tab","\(scroll.index+1)/\(scroll.count)")) }
             if scroll.frame != nil { actions.append(("D/U","반 화면")) }
-            return actions + [("gg","맨 위"),("⇧G","맨 아래"),("⇧","빠르게")]
+            return actions + [("gg","맨 위"),("⇧G","맨 아래")]
         }
         var actions = [("",hover ? "라벨 입력으로 포인터 이동" : "라벨 입력으로 클릭")]
         if !hover { actions.append(("⇧","우클릭")) }

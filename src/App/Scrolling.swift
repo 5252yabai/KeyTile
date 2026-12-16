@@ -60,7 +60,7 @@ struct ScrollMotion {
         }
     }
 
-    mutating func press(_ code: UInt16, fast: Bool, height: CGFloat?, animated: Bool, continuous: Bool) {
+    mutating func press(_ code: UInt16, height: CGFloat?, animated: Bool, continuous: Bool) {
         guard let sign = Self.direction(for:code) else { return }
         let page = code == kVK_ANSI_D || code == kVK_ANSI_U
         let distance: Int32
@@ -68,7 +68,7 @@ struct ScrollMotion {
             guard let height else { return }
             distance = Int32((height/2).rounded())
         } else {
-            distance = fast ? 120 : 60
+            distance = 60
         }
         if direction != sign { self = ScrollMotion() }
         direction = sign
@@ -77,7 +77,7 @@ struct ScrollMotion {
         steps.append(Step(distance:sign*distance,curve:curve))
     }
 
-    mutating func tick(elapsed: TimeInterval, fast: Bool) -> Int32 {
+    mutating func tick(elapsed: TimeInterval) -> Int32 {
         let dt = min(0.032,max(0,elapsed))
         var delta: Int32 = 0
         var cruiseTime = dt
@@ -92,7 +92,7 @@ struct ScrollMotion {
             steps.removeAll { $0.sent == $0.distance && (!holding || $0.elapsed >= Self.rampDuration) }
         }
         if held != nil && cruiseTime > 0 {
-            let travel = cruiseTime * (fast ? 1200 : 600) + remainder
+            let travel = cruiseTime * 600 + remainder
             remainder = travel - travel.rounded()
             delta += direction * Int32(travel.rounded())
         }
@@ -230,7 +230,7 @@ extension Controller {
         guard let sign = ScrollMotion.direction(for:code), let screen = target else { return }
         if sign != session.motion.direction { session.stop() }
         let delay = NSEvent.keyRepeatDelay
-        session.motion.press(code,fast:flags.contains(.shift),height:region.manual ? nil : region.frame.height,
+        session.motion.press(code,height:region.manual ? nil : region.frame.height,
                              animated:!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
                              continuous:delay > 0 && delay < 2)
         guard session.motion.moving, session.movement == nil else { return }
@@ -250,7 +250,7 @@ extension Controller {
                     session.motion.release(key)
                 }
                 let elapsed = previous.map { now-$0 } ?? 1.0/Double(max(60,screen.maximumFramesPerSecond))
-                let delta = session.motion.tick(elapsed:elapsed,fast:flags.contains(.shift))
+                let delta = session.motion.tick(elapsed:elapsed)
                 previous = now
                 if delta != 0 {
                     guard await sendScroll(delta,to:region,session:session) else { return }

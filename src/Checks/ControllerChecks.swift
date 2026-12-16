@@ -320,6 +320,14 @@ extension Controller {
         checkExpansion(from:scrollingGuide)
         press(5)
         precondition(session.movement == nil)
+        for flags: NSEvent.ModifierFlags in [[], .shift] {
+            press(38,flags)
+            session.motion.release(38)
+            var distance: Int32 = 0
+            for _ in 0..<15 { distance += session.motion.tick(elapsed:1.0/60) }
+            precondition(distance == -60 && !session.motion.moving)
+            session.stop()
+        }
         press(38)
         precondition(session.motion.held == 38)
         panel.sendEvent(NSEvent.keyEvent(with:.keyUp,location:.zero,modifierFlags:[],timestamp:0,

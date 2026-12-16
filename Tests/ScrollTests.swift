@@ -3,14 +3,14 @@ import AppKit
 @MainActor
 func checkScrolling() {
     var motion = ScrollMotion()
-    func press(_ code: UInt16, fast: Bool = false, height: CGFloat? = 480, animated: Bool = true) {
-        motion.press(code,fast:fast,height:height,animated:animated,continuous:true)
+    func press(_ code: UInt16, height: CGFloat? = 480, animated: Bool = true) {
+        motion.press(code,height:height,animated:animated,continuous:true)
     }
     func finish(_ hz: Double) -> [Int32] {
         var values = [Int32]()
         while motion.moving {
             precondition(values.count < 100)
-            values.append(motion.tick(elapsed:1/hz,fast:false))
+            values.append(motion.tick(elapsed:1/hz))
         }
         return values
     }
@@ -19,27 +19,27 @@ func checkScrolling() {
         motion.release(38)
         let tap = finish(hz)
         precondition(tap.count > 4 && tap.max()! <= 0 && tap.min()! >= -11 && tap.reduce(0,+) == -60)
-        press(40,fast:true)
+        press(40)
         motion.release(40)
-        precondition(finish(hz).reduce(0,+) == 120)
+        precondition(finish(hz).reduce(0,+) == 60)
         for code: UInt16 in [2,32] {
             press(code)
             let page = finish(hz)
             precondition(page.count > 8 && page.reduce(0,+) == (code == 2 ? -240 : 240))
         }
         press(125)
-        let hold = (0..<Int(hz)).map { _ in motion.tick(elapsed:1/hz,fast:false) }
+        let hold = (0..<Int(hz)).map { _ in motion.tick(elapsed:1/hz) }
         precondition(motion.cruising && hold.reduce(0,+) == -588)
         precondition(hold.dropFirst(5).allSatisfy { $0 < 0 })
-        precondition(motion.tick(elapsed:0.02,fast:true) == -24)
-        precondition(abs(motion.tick(elapsed:2,fast:false)) <= 20)
+        precondition(motion.tick(elapsed:0.02) == -12)
+        precondition(abs(motion.tick(elapsed:2)) <= 20)
         motion.release(125)
-        precondition(!motion.moving && motion.tick(elapsed:0.02,fast:false) == 0)
+        precondition(!motion.moving && motion.tick(elapsed:0.02) == 0)
     }
     // Releasing partway through the initial ramp cannot skip or add distance.
     for releaseFrame in 0...7 {
         press(38)
-        let first = (0..<releaseFrame).map { _ in motion.tick(elapsed:1/60,fast:false) }
+        let first = (0..<releaseFrame).map { _ in motion.tick(elapsed:1/60) }
         motion.release(38)
         let values = first + finish(60)
         precondition(values.reduce(0,+) == -60 && values.allSatisfy { $0 >= -11 && $0 <= 0 })
@@ -47,21 +47,21 @@ func checkScrolling() {
     press(2,height:nil)
     precondition(!motion.moving)
     press(38)
-    let start = motion.tick(elapsed:0.02,fast:false)
+    let start = motion.tick(elapsed:0.02)
     motion.release(38)
     press(38)
     motion.release(38)
     precondition(start + finish(60).reduce(0,+) == -120)
     press(2)
-    precondition(motion.tick(elapsed:0.02,fast:false) < 0)
+    precondition(motion.tick(elapsed:0.02) < 0)
     press(126)
     motion.release(38)
     precondition(motion.held == 126)
     motion.release(126)
     precondition(finish(60).reduce(0,+) == 60)
     press(2,animated:false)
-    precondition(motion.tick(elapsed:0.01,fast:false) == -240 && !motion.moving)
-    motion.press(38,fast:false,height:nil,animated:true,continuous:false)
+    precondition(motion.tick(elapsed:0.01) == -240 && !motion.moving)
+    motion.press(38,height:nil,animated:true,continuous:false)
     precondition(finish(60).reduce(0,+) == -60)
     let scope = HintScope(pid:740000,screen:CGRect(x:-900,y:100,width:900,height:800),
                           window:AXUIElementCreateApplication(740000))
@@ -82,7 +82,7 @@ func checkScrolling() {
     precondition(session.selected?.element == left.element)
     session.targets = ScrollTarget.ordered(panes,focusedPath:[editor.element!])
     precondition(session.selected?.element == main.element)
-    session.motion.press(38,fast:false,height:nil,animated:true,continuous:true)
+    session.motion.press(38,height:nil,animated:true,continuous:true)
     session.cycle(backwards:true)
     precondition(session.motion.held == nil && session.index == 2)
     session.cycle(backwards:false)
