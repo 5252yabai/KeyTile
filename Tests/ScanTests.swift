@@ -44,6 +44,7 @@ private struct Fixture {
 
 @MainActor
 func checkScan() async {
+    checkShortcuts()
     let fixture = Fixture()
     let canvas = Canvas()
     canvas.grid = Grid(bounds:CGRect(origin:.zero,size:fixture.scope.screen.size))

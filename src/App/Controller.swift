@@ -14,10 +14,9 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
     let panel = Overlay(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     let canvas = Canvas()
     var target: NSScreen?
-    var hotKey: EventHotKeyRef?
-    var hintHotKey: EventHotKeyRef?
-    var shortcut = "⌃⌘G"
-    var hintShortcut = "⌃⌘E"
+    let shortcuts = Shortcuts()
+    var shortcut: String { shortcuts.label(.grid) }
+    var hintShortcut: String { shortcuts.label(.hints) }
     let cache = HintCache()
     var preload: Task<Void,Never>?
     var scan: Task<Void,Never>?
@@ -53,7 +52,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
         NSEvent.addGlobalMonitorForEvents(matching:[.flagsChanged,.scrollWheel,.magnify,.smartMagnify,.leftMouseDown,.rightMouseDown,.otherMouseDown]) { [weak self] event in
             guard let self else { return }
             if event.type == .flagsChanged {
-                if event.modifierFlags.intersection([.command,.control,.option,.shift]) == [.control,.command] {
+                if self.shortcuts.shouldPreload(event.modifierFlags) {
                     self.prepareHints()
                 }
             } else {
@@ -74,21 +73,24 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             guard let context, let event,
                   GetEventParameter(event,EventParamName(kEventParamDirectObject),EventParamType(typeEventHotKeyID),
                                     nil,MemoryLayout<EventHotKeyID>.size,nil,&hotKeyID) == noErr,
-                  hotKeyID.signature == 0x4B54494C else { return OSStatus(eventNotHandledErr) }
-            Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue().toggleMode(hints:hotKeyID.id == 2)
+                  hotKeyID.signature == Shortcut.signature else { return OSStatus(eventNotHandledErr) }
+            Unmanaged<Controller>.fromOpaque(context).takeUnretainedValue().handleShortcut(hotKeyID.id)
             return noErr
         },1,&spec,Unmanaged.passUnretained(self).toOpaque(),nil)
-        if status != noErr || RegisterEventHotKey(UInt32(kVK_ANSI_G),UInt32(controlKey | cmdKey),
-            EventHotKeyID(signature:0x4B54494C,id:1),GetApplicationEventTarget(),0,&hotKey) != noErr {
-            shortcut = "단축키 등록 실패"
-        }
-        if status != noErr || RegisterEventHotKey(UInt32(kVK_ANSI_E),UInt32(controlKey | cmdKey),
-            EventHotKeyID(signature:0x4B54494C,id:2),GetApplicationEventTarget(),0,&hintHotKey) != noErr {
-            hintShortcut = "단축키 등록 실패"
-        }
+        if status == noErr { shortcuts.start() }
+        else { shortcuts.start(register:{ _ in nil }) }
         configureMenus()
         print("yodaka \(shortcut)  \(hintShortcut)")
         fflush(stdout)
+    }
+    func handleShortcut(_ id: UInt32) {
+        guard let action = shortcuts.action(for:id) else { return }
+        // Carbon delivers our own registered combinations before the local key monitor.
+        if shortcuts.recording != nil && settingsWindow?.isKeyWindow == true {
+            shortcuts.receive(shortcuts[action])
+        } else {
+            toggleMode(hints:action == .hints)
+        }
     }
     @objc func permission() {
         if !CGPreflightPostEventAccess() { _ = CGRequestPostEventAccess() }
@@ -229,7 +231,7 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
                                 hint.webArea.map(normal.contains) == true
                             }
                         }
-                        canvas.notice = result.count == scanned.hints.count ? "확대 위치 확인 불가 · 격자 ⌃⌘G" : ""
+                        canvas.notice = result.count == scanned.hints.count ? "확대 위치 확인 불가 · 격자 \(self.shortcut)" : ""
                     } else {
                         if #available(macOS 14, *) {
                             canvas.notice = "확대된 본문은 yodaka 화면 기록 허용 필요"

@@ -43,6 +43,7 @@ extension Controller {
         NSApp.mainMenu = main
 
         icons.onChange = { [weak self] in self?.applyIcons($0) }
+        shortcuts.onChange = { [weak self] in self?.refreshStatusMenu() }
         applyIcons(icons)
     }
 
@@ -63,22 +64,28 @@ extension Controller {
             bird?.isTemplate = true
             bird?.accessibilityDescription = "yodaka"
             status.button?.image = bird ?? NSImage(systemSymbolName:"square.grid.3x3",accessibilityDescription:"yodaka")
-            statusMenu = StatusMenu(commands:[
-                .init(title:"클릭 대상 선택",shortcut:hintShortcut) { [weak self] in self?.toggleHints() },
-                .init(title:"영역 선택",shortcut:shortcut) { [weak self] in self?.toggle() },
-                .init(title:"설정…",shortcut:"⌘,") { [weak self] in self?.showSettings() },
-                .init(title:"yodaka 종료",shortcut:"⌘Q") { NSApp.terminate(nil) }
-            ])
             status.button?.target = self
             status.button?.action = #selector(toggleStatusMenu(_:))
             status.button?.sendAction(on:[.leftMouseDown,.rightMouseDown])
             item = status
+            refreshStatusMenu()
         } else if !visible, let item {
             statusMenu?.orderOut(nil)
             statusMenu = nil
             NSStatusBar.system.removeStatusItem(item)
             self.item = nil
         }
+    }
+
+    func refreshStatusMenu() {
+        guard item != nil else { return }
+        statusMenu?.orderOut(nil)
+        statusMenu = StatusMenu(commands:[
+            .init(title:ShortcutAction.hints.title,shortcut:hintShortcut) { [weak self] in self?.toggleHints() },
+            .init(title:ShortcutAction.grid.title,shortcut:shortcut) { [weak self] in self?.toggle() },
+            .init(title:"설정…",shortcut:"⌘,") { [weak self] in self?.showSettings() },
+            .init(title:"yodaka 종료",shortcut:"⌘Q") { NSApp.terminate(nil) }
+        ])
     }
 
     @objc func toggleStatusMenu(_ sender: NSStatusBarButton) {
@@ -95,7 +102,7 @@ extension Controller {
         statusMenu?.orderOut(nil)
         if panel.isVisible { panel.orderOut(nil) }
         if settingsWindow == nil {
-            let view = SettingsView(icons:icons,openAccessibility:{ [weak self] in self?.permission() })
+            let view = SettingsView(icons:icons,shortcuts:shortcuts,openAccessibility:{ [weak self] in self?.permission() })
             let host = NSHostingController(rootView:view)
             let window = NSWindow(contentViewController:host)
             window.styleMask = [.titled,.closable,.miniaturizable]
@@ -104,8 +111,26 @@ extension Controller {
             window.setContentSize(host.view.fittingSize)
             window.center()
             settingsWindow = window
+            window.delegate = self
+            NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown]) { [weak self] event in
+                guard let self, self.shortcuts.recording != nil, self.settingsWindow?.isKeyWindow == true else { return event }
+                if event.type == .leftMouseDown {
+                    self.shortcuts.record(nil)
+                    return event
+                }
+                if !event.isARepeat {
+                    self.shortcuts.receive(Shortcut(code:event.keyCode,flags:event.modifierFlags))
+                }
+                return nil
+            }
         }
         NSApp.activate(ignoringOtherApps:true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+}
+
+extension Controller: NSWindowDelegate {
+    func windowDidResignKey(_ notification: Notification) {
+        shortcuts.record(nil)
     }
 }

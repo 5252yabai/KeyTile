@@ -2,7 +2,7 @@
 
 ```mermaid
 flowchart TD
-    P[⌃⌘ 감지] --> Q[현재 창 미리 탐색]
+    P[클릭 대상 선택 보조키 조합 감지] --> Q[현재 창 미리 탐색]
     A[전역 단축키] --> B[활성 화면에 패널 표시]
     Q --> R{같은 창과 화면인가?}
     B --> R
@@ -25,7 +25,7 @@ flowchart TD
 
 | 폴더 | 역할과 시작 파일 |
 | --- | --- |
-| [src/App](../src/App) | 앱 시작은 [main.swift](../src/App/main.swift), 전역 단축키와 클릭 처리는 [Controller.swift](../src/App/Controller.swift), 메뉴와 아이콘 표시 설정은 [Settings.swift](../src/App/Settings.swift), 설정 창은 [SettingsView.swift](../src/App/SettingsView.swift), 전체 화면에서도 열리는 메뉴는 [StatusMenu.swift](../src/App/StatusMenu.swift) |
+| [src/App](../src/App) | 앱 시작은 [main.swift](../src/App/main.swift), 단축키 저장과 등록은 [Shortcuts.swift](../src/App/Shortcuts.swift), 단축키 실행과 클릭 처리는 [Controller.swift](../src/App/Controller.swift), 메뉴와 아이콘 표시 설정은 [Settings.swift](../src/App/Settings.swift), 설정 창은 [SettingsView.swift](../src/App/SettingsView.swift), 전체 화면에서도 열리는 메뉴는 [StatusMenu.swift](../src/App/StatusMenu.swift) |
 | [src/Accessibility](../src/Accessibility) | 대상 판별과 실행 전 검증은 [Hints.swift](../src/Accessibility/Hints.swift), 트리 순회는 [HintScan.swift](../src/Accessibility/HintScan.swift), 사전 탐색과 캐시는 [HintCache.swift](../src/Accessibility/HintCache.swift), 웹 확대 보정은 [ZoomPage.swift](../src/Accessibility/ZoomPage.swift) |
 | [src/Overlay](../src/Overlay) | 패널과 라벨 그리기는 [Overlay.swift](../src/Overlay/Overlay.swift), 격자 분할은 [Grid.swift](../src/Overlay/Grid.swift), 키 배정은 [HintLabels.swift](../src/Overlay/HintLabels.swift), 배치는 [HintLayout.swift](../src/Overlay/HintLayout.swift), 하단 키 안내는 [ShortcutGuide.swift](../src/Overlay/ShortcutGuide.swift) |
 | [src/Checks](../src/Checks) | 빌드한 앱이 `--check`로 실행하는 [자체 검사](../src/Checks/ControllerChecks.swift) |
@@ -40,7 +40,7 @@ flowchart TD
 - **설정 창** · 키 입력은 오버레이가 받아도 yodaka 내부에서는 주 윈도우(AXMainWindow)를 탐색합니다. 설정 창을 옮긴 뒤에도 좌표가 맞도록 매번 새로 읽습니다. 다른 앱은 포커스가 있는 창을 조회합니다.
 - **메뉴 막대** · 메뉴 패널은 활성 앱을 바꾸지 않고 현재 화면에 열립니다. 전체 화면에서 메뉴를 확인할 때는 Dock 표시를 켜고 다른 앱을 전체 화면으로 전환한 뒤, 메뉴에서 영역 선택을 실행해 원래 앱 위에 격자가 뜨는지 봅니다.
 
-- **재사용** · ⌃⌘을 누르면 탐색을 시작합니다. 같은 앱·창·화면에서 진행 중인 작업과 완료 후 1.5초간 결과를 공유합니다. 스크롤, 마우스 누름, 앱 전환, 창 변경 등 감지 시 캐시를 비웁니다.
+- **재사용** · 클릭 대상 선택에 보조키를 두 개 이상 지정하면 해당 조합(기본 ⌃⌘)을 누를 때 미리 탐색합니다. 같은 앱·창·화면에서 진행 중인 작업과 완료 후 1.5초간 결과를 공유합니다. 스크롤, 마우스 누름, 앱 전환, 창 변경 등 감지 시 캐시를 비웁니다.
 - **첫 표시** · 확인한 대상이 30개에 이르거나 탐색 시작 후 32ms가 지나면 확인한 항목부터 표시합니다. 재검사만 남으면 그 전에도 표시합니다. 첫 180ms 동안은 32ms, 이후에는 60ms 간격으로 중간 결과를 갱신합니다. 최종 결과는 즉시 반영합니다. 내부 링크와 겹칠 수 있는 행은 마지막에 정리합니다.
 - **웹 미리보기** · Chromium 브라우저에서는 창 중앙의 웹 영역에 화면에 보이는 링크와 컨트롤을 최대 16개 요청합니다. 위치가 확인된 첫 대상을 바로 표시하고 도구 모음 탐색에 차례를 넘깁니다. 탐색 시작 후 32ms 안에 최대 10개까지 먼저 확인합니다. 확대된 본문이나 일괄 검색을 지원하지 않는 화면은 기존 경로를 사용합니다. 미리보기에서 빠진 항목도 전체 트리에서 다시 찾으며, 최종 목록은 전체 탐색으로 결정합니다.
 - **라벨 위치** · 같은 줄에서는 폭이 좁은 대상부터 배치합니다. 폴더 화살표와 파일 행이 겹치면 행 안에서 오른쪽 빈자리를 먼저 찾습니다.

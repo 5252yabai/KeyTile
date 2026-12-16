@@ -44,6 +44,12 @@ extension Controller {
             if window.isMainWindow && NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid() { break }
             try? await Task.sleep(for:.milliseconds(20))
         }
+        shortcuts.record(.grid)
+        let escape = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,
+                                      windowNumber:window.windowNumber,context:nil,characters:"\u{1B}",
+                                      charactersIgnoringModifiers:"\u{1B}",isARepeat:false,keyCode:53)!
+        NSApp.sendEvent(escape)
+        precondition(shortcuts.recording == nil && window.isVisible)
         let settings = Hint.focusedWindow(getpid())
         toggleHints()
         await scan?.value

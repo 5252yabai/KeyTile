@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var icons: IconSettings
+    @ObservedObject var shortcuts: Shortcuts
     let openAccessibility: () -> Void
     @State private var canClick = false
     @State private var canCapture = false
@@ -15,18 +16,34 @@ struct SettingsView: View {
                 Divider().padding(.leading,42)
                 toggle("Dock에 표시",symbol:"dock.rectangle",value:$icons.dock)
             }
-            HStack(spacing:5) {
-                Text("아이콘 없이 설정 열기")
-                Text("⌃⌘G").fontWeight(.medium)
-                Image(systemName:"arrow.right").font(.caption2)
-                Text("⌘,").fontWeight(.medium)
+
+            HStack {
+                Text("단축키").font(.headline)
+                Spacer()
+                Button("기본값 복원") { shortcuts.restore() }
+                    .buttonStyle(.link).font(.callout)
+                    .accessibilityLabel("단축키 기본값 복원")
+            }
+            .padding(.top,18).padding(.bottom,8)
+            group {
+                shortcut(.hints,symbol:"cursorarrow.click")
+                Divider().padding(.leading,42)
+                shortcut(.grid,symbol:"square.grid.3x3")
+            }
+            Group {
+                if let error = shortcuts.error {
+                    Text(error).foregroundStyle(.red)
+                } else if shortcuts.recording != nil {
+                    Text("새 단축키를 누르세요. Esc로 취소합니다.")
+                } else {
+                    Text("아이콘 없이 설정 열기  \(shortcuts[.grid].label)  →  ⌘,")
+                }
             }
             .font(.callout).foregroundStyle(.secondary)
-            .accessibilityElement(children:.ignore)
-            .accessibilityLabel("아이콘 없이 설정 열기. Control Command G를 누른 뒤 Command 쉼표")
-            .padding(.top,9).padding(.leading,3)
+            .lineLimit(1).minimumScaleFactor(0.85).frame(height:18)
+            .padding(.top,7).padding(.leading,3)
 
-            Text("권한").font(.headline).padding(.top,22).padding(.bottom,8)
+            Text("권한").font(.headline).padding(.top,16).padding(.bottom,8)
             group {
                 permission("손쉬운 사용","클릭 대상 찾기 및 선택",symbol:"accessibility",allowed:canClick,
                            action:openAccessibility)
@@ -70,6 +87,25 @@ struct SettingsView: View {
         }
         .toggleStyle(.switch)
         .padding(.horizontal,12).frame(height:44)
+    }
+
+    private func shortcut(_ action: ShortcutAction, symbol: String) -> some View {
+        let recording = shortcuts.recording == action
+        return HStack(spacing:10) {
+            Image(systemName:symbol).frame(width:20).foregroundStyle(.secondary)
+            Text(action.title)
+            Spacer()
+            Button { shortcuts.record(action) } label: {
+                Text(recording ? "키 입력…" : shortcuts[action].label)
+                    .fontWeight(.medium).frame(minWidth:80)
+            }
+            .buttonStyle(.bordered)
+            .overlay(RoundedRectangle(cornerRadius:6).stroke(recording ? Color.accentColor : .clear,lineWidth:2))
+            .accessibilityLabel("\(action.title) 단축키")
+            .accessibilityValue(recording ? "키 입력 대기 중" : shortcuts[action].label)
+            .help("클릭한 뒤 새 단축키를 누르세요")
+        }
+        .padding(.horizontal,12).frame(height:40)
     }
 
     private func permission(_ title: String, _ detail: String, symbol: String, allowed: Bool,
@@ -134,7 +170,7 @@ private struct DesktopPreview: View {
             .overlay(RoundedRectangle(cornerRadius:11).strokeBorder(.white.opacity(0.35)))
             .padding(.bottom,8)
         }
-        .frame(height:148)
+        .frame(height:126)
         .background {
             LinearGradient(colors:[Color(red:0.11,green:0.14,blue:0.36),Color(red:0.51,green:0.49,blue:0.81),
                                    Color(red:1,green:0.72,blue:0.56)],startPoint:.top,endPoint:.bottom)
