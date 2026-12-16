@@ -43,6 +43,26 @@ private struct Outline {
 @MainActor
 func checkRows() async {
     let list = Outline()
+    var tree = [Hint]()
+    for i in 0..<23 {
+        let row = CGRect(x:253,y:283+i*32,width:288,height:33)
+        tree.append(Hint(element:list.rows[i],frame:row,title:"File",webRole:"AXRow"))
+        if [0,1,2,5,6,11].contains(i) {
+            let arrow = CGRect(x:i == 6 ? 261 : 253,y:283+i*32,width:16,height:33)
+            tree.append(Hint(element:list.groups[i],frame:arrow,title:"Expand",isPressGroup:true))
+        }
+    }
+    for items in [tree,Array(tree.reversed())] {
+        let layout = HintLayout(items,bounds:CGRect(x:0,y:0,width:1920,height:1080),
+                                guideSize:CGSize(width:300,height:26),search:.null,twoKeys:true)
+        for (i,box) in layout.badges.enumerated() {
+            let frame = items[i].frame
+            precondition(box.minY == frame.minY && frame.contains(CGPoint(x:box.midX,y:box.midY)))
+            precondition(!items[i].isPressGroup || box.minX == frame.minX)
+            precondition(!layout.badges.prefix(i).contains { $0.intersects(box) })
+        }
+    }
+    print("Expanded file tree keeps disclosure and file badges on their own rows")
     let clock = ContinuousClock()
     let expected = Set(list.groups+[list.menu])
     for run in 0..<4 {

@@ -30,10 +30,20 @@ struct HintLayout {
             var end = row+1
             let top = frames[row].minY
             while end < hints.count && frames[end].minY-top <= 2 { end += 1 }
-            for i in (row..<end).sorted(by:{ frames[$0].minX < frames[$1].minX }) {
+            // Place small controls (e.g. disclosure arrows) before the rows containing them.
+            let indices = (row..<end).sorted {
+                (frames[$0].width,frames[$0].minX) < (frames[$1].width,frames[$1].minX)
+            }
+            for i in indices {
                 let x = frames[i].minX
                 let options = [box(x,top),box(x+7,top),box(x-7,top)]
                 var chosen = options.first(where:free)
+                if chosen == nil, frames[i].width >= width * 2 + 2 {
+                    for offset in stride(from:width+2,through:frames[i].width-width,by:width+2) {
+                        let candidate = box(x+offset,top)
+                        if free(candidate) { chosen = candidate; break }
+                    }
+                }
                 if chosen == nil {
                     for n in 1...Int(bounds.height/19+1) {
                         let offset = CGFloat(n)*19
