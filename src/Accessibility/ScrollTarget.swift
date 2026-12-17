@@ -44,25 +44,74 @@ struct ScrollTarget {
     }
 
     // Chromium exposes overflow panes as groups. Offscreen children can have
-    // a zero-height frame pinned to the clipping edge. Read only the two ends.
+    // a zero-height frame pinned to the clipping edge.
     static func overflows(_ child: CGRect, in frame: CGRect) -> Bool {
         !child.isNull && (child.minY < frame.minY-1 || child.maxY > frame.maxY+1 ||
             (child.height == 0 && (abs(child.minY-frame.minY) < 1 || abs(child.minY-frame.maxY) < 1)))
     }
 
-    private static func overflowPane(_ group: AXUIElement, inside clip: CGRect) -> CGRect? {
+    private static func overflowPane(_ group: AXUIElement, inside clip: CGRect, outline: Bool) -> CGRect? {
         guard let box = Hint.bounds(group), box.width >= 90, box.height >= 120,
               box.width < clip.width*0.95 || box.height < clip.height*0.90 else { return nil }
         var count = 0
-        let key = kAXChildrenAttribute as CFString
+        // AXChildren only contains root folders. AXRows includes their files.
+        let key = (outline ? kAXRowsAttribute : kAXChildrenAttribute) as CFString
         guard AXUIElementGetAttributeValueCount(group,key,&count) == .success, count > 0 else { return nil }
-        for index in [count-1,0] {
+        // An expanded root can span the whole viewport even at the bottom.
+        let indices = count == 1 ? [0] : (outline && count > 2 ? [count-1,0,1] : [count-1,0])
+        for index in indices {
             var children: CFArray?
             if AXUIElementCopyAttributeValues(group,key,index,1,&children) == .success,
                let child = (children as? [AXUIElement])?.first, let rect = Hint.bounds(child),
                overflows(rect,in:box) { return box.intersection(clip) }
         }
         return nil
+    }
+
+    static func webPane(in path: ArraySlice<AXUIElement>, at point: CGPoint,
+                        outline: AXUIElement? = nil, slack: Bool,
+                        classes: (AXUIElement) -> [String], bounds: (AXUIElement) -> CGRect?,
+                        overflow: (AXUIElement) -> CGRect?) -> (element: AXUIElement, frame: CGRect, replacesWebRoot: Bool)? {
+        // Slack cards can overflow by a few pixels while the virtual list
+        // clips all its children. Prefer the viewport, even at either end.
+        if slack {
+            var list: (AXUIElement,CGRect)?
+            for node in path {
+                let names = classes(node)
+                let viewport = names.contains("c-scrollbar__hider")
+                guard viewport || names.contains("c-virtual_list__scroll_container"),
+                      let frame = bounds(node), frame.contains(point),
+                      frame.width >= 70, frame.height >= 70 else { continue }
+                if viewport { return (node,frame,true) }
+                if list == nil { list = (node,frame) }
+            }
+            if let list { return (list.0,list.1,true) }
+        }
+        if let outline, let index = path.firstIndex(of:outline),
+           let tree = overflow(outline), tree.contains(point) {
+            // Use the enclosing viewport including its scrollbar, not a moving folder.
+            if let parent = path[path.index(after:index)...].first,
+               let frame = bounds(parent), frame.contains(tree),
+               frame.height == tree.height, frame.width <= tree.width + 32 {
+                return (parent,frame,false)
+            }
+            return (outline,tree,false)
+        }
+        for node in path {
+            if let frame = overflow(node), frame.contains(point) { return (node,frame,false) }
+        }
+        return nil
+    }
+
+    static func webEdgeProbes(in page: CGRect, window: CGRect) -> [CGPoint] {
+        var points = [CGPoint]()
+        if page.minX > window.minX + window.width * 0.04 {
+            points.append(CGPoint(x:page.minX + page.width * 0.10,y:page.midY))
+        }
+        if page.maxX < window.maxX - window.width * 0.04 {
+            points.append(CGPoint(x:page.maxX - page.width * 0.10,y:page.midY))
+        }
+        return points
     }
 
     static func find(in scope: HintScope, at manual: CGPoint?) async -> [ScrollTarget] {
@@ -81,6 +130,9 @@ struct ScrollTarget {
         var targets = [ScrollTarget]()
         var roles = [AXUIElement:String]()
         var webGroups = [AXUIElement:CGRect]()
+        let slack = NSRunningApplication(processIdentifier:scope.pid)?.bundleIdentifier == "com.tinyspeck.slackmacgap"
+        var classes = [AXUIElement:[String]]()
+        var paneRoots = Set<AXUIElement>()
         var probes = [CGPoint]()
         if let focus, let box = Hint.bounds(focus)?.intersection(visible), !box.isEmpty {
             probes.append(CGPoint(x:box.midX,y:box.midY))
@@ -91,7 +143,9 @@ struct ScrollTarget {
             }
         }
         let deadline = ContinuousClock.now + .milliseconds(350)
-        for point in probes {
+        var sampledWeb = Set<AXUIElement>()
+        while !probes.isEmpty {
+            let point = probes.removeFirst()
             if Task.isCancelled || ContinuousClock.now >= deadline { break }
             guard let leaf = hit(point,in:scope) else { continue }
             let path = ancestors(of:leaf,in:scope.window)
@@ -113,15 +167,28 @@ struct ScrollTarget {
             }
             let isWeb = area.map { roles[$0] == "AXWebArea" } ?? false
             if isWeb, let web = area {
-                for group in path.prefix(while:{ $0 != web }) where roles[group] == kAXGroupRole {
-                    let box = webGroups[group] ?? overflowPane(group,inside:clip) ?? .null
+                // Vertical browser tabs can put a window-edge probe outside the page.
+                if sampledWeb.insert(web).inserted {
+                    probes.append(contentsOf:webEdgeProbes(in:clip,window:visible))
+                }
+                let path = path.prefix(while:{ $0 != web })
+                let outline = path.first { roles[$0] == kAXOutlineRole }
+                let pane = webPane(in:path,at:point,outline:outline,slack:slack,classes:{ node in
+                    if let names = classes[node] { return names }
+                    let names = Hint.attribute(node,kAXDOMClassListAttribute) as? [String] ?? []
+                    classes[node] = names
+                    return names
+                },bounds:{ Hint.bounds($0)?.intersection(clip) }) { group in
+                    guard roles[group] == kAXGroupRole || group == outline else { return nil }
+                    let box = webGroups[group] ?? overflowPane(group,inside:clip,outline:group == outline) ?? .null
                     webGroups[group] = box
-                    if box.contains(point) {
-                        scrollDepth += 1
-                        area = group
-                        clip = box
-                        break
-                    }
+                    return box
+                }
+                if let pane {
+                    scrollDepth += 1
+                    area = pane.element
+                    clip = pane.frame
+                    if pane.replacesWebRoot { paneRoots.insert(web) }
                 }
             }
             guard let node = area ?? fallback else { continue }
@@ -136,6 +203,7 @@ struct ScrollTarget {
                 targets.append(candidate)
             }
         }
+        targets.removeAll { target in target.element.map(paneRoots.contains) == true }
         return ordered(targets,focusedPath:focusedPath)
     }
 

@@ -2,6 +2,8 @@ import AppKit
 
 @MainActor
 func checkScrolling() {
+    checkThreadPane()
+    checkFileTreePane()
     var motion = ScrollMotion()
     func press(_ code: UInt16, height: CGFloat? = 480, animated: Bool = true) {
         motion.press(code,height:height,animated:animated,continuous:true)
@@ -124,4 +126,49 @@ func checkScrolling() {
     let event = NSEvent(cgEvent:wheel)!
     precondition(event.hasPreciseScrollingDeltas && event.scrollingDeltaY == -60)
     print("Scroll direction, key release, speed, pane selection and wheel coordinates OK")
+}
+
+private func checkThreadPane() {
+    let card = AXUIElementCreateApplication(741000)
+    let list = AXUIElementCreateApplication(741001)
+    let pane = AXUIElementCreateApplication(741002)
+    let thread = CGRect(x:1271,y:158,width:646,height:919)
+    for box in [CGRect(x:1271,y:767,width:646,height:127), CGRect(x:1325,y:247,width:570,height:378)] {
+        let point = CGPoint(x:box.midX,y:box.midY)
+        func resolve(_ names: [AXUIElement:[String]], slack: Bool = true) -> CGRect? {
+            ScrollTarget.webPane(in:[card,list,pane],at:point,slack:slack,classes:{ names[$0] ?? [] },
+                                 bounds:{ $0 == card ? box : thread },
+                                 overflow:{ $0 == card ? box : nil })?.frame
+        }
+        precondition(resolve([:]) == box)
+        precondition(resolve([pane:["c-scrollbar__hider"]],slack:false) == box)
+        precondition(resolve([list:["c-virtual_list__scroll_container"],pane:["c-scrollbar__hider"]]) == thread)
+        precondition(resolve([pane:["c-scrollbar__hider"]]) == thread)
+        precondition(resolve([list:["c-virtual_list__scroll_container"]]) == thread)
+    }
+}
+
+private func checkFileTreePane() {
+    let folder = AXUIElementCreateApplication(742000)
+    let tree = AXUIElementCreateApplication(742001)
+    let pane = AXUIElementCreateApplication(742002)
+    let viewport = CGRect(x:270,y:147,width:298,height:929)
+    let outline = CGRect(x:270,y:147,width:283,height:929)
+    let branch = CGRect(x:270,y:372,width:267,height:704)
+    let window = CGRect(x:0,y:0,width:1920,height:1080)
+    let page = CGRect(x:237,y:35,width:1679,height:1041)
+    let probes = ScrollTarget.webEdgeProbes(in:page,window:window)
+    guard let point = probes.first(where:viewport.contains) else { preconditionFailure() }
+    func resolve(lastRow: CGRect, clippedFolder: Bool) -> CGRect? {
+        ScrollTarget.webPane(in:[folder,tree,pane],at:point,outline:tree,slack:false,classes:{ _ in [] },
+                             bounds:{ $0 == pane ? viewport : outline }) { node in
+            if node == folder && clippedFolder { return branch }
+            if node == tree && ScrollTarget.overflows(lastRow,in:outline) { return outline }
+            return nil
+        }?.frame
+    }
+    let hidden = CGRect(x:270,y:1076,width:267,height:0)
+    precondition(resolve(lastRow:hidden,clippedFolder:false) == viewport)
+    precondition(resolve(lastRow:hidden,clippedFolder:true) == viewport)
+    precondition(resolve(lastRow:branch,clippedFolder:false) == nil)
 }
