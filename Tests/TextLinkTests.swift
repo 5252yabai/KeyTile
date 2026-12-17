@@ -21,6 +21,10 @@ func checkTextLinks() {
     }
     precondition(TextLink.extract("file:///tmp/a javascript:foo ssh://localhost https://user:pass@example.org").isEmpty)
     precondition(TextLink.extract("plain text without links").isEmpty)
+    for value in ["file:///tmp/test","ssh://localhost","https://a:b@example.org","text https://example.org"] {
+        precondition(TextLink.webURL(value) == nil)
+    }
+    precondition(TextLink.webURL("https://example.org/PR-123")?.path == "/PR-123")
     let last = "https://example.com/a?q=123"
     let history = "https://example.com/" + String(repeating:"a",count:66000) + "\n🐦 " + last
     let (tail,offset) = TextLinks.suffix(history)!
@@ -56,6 +60,21 @@ private func checkTerminalLabels() {
         LinkPosition(context.makeImage()!)!.locate(links,in:clip)
     }
     precondition(locate(urls).isEmpty)
+    let title = "Draft PR #12345"
+    for (i,c) in title.utf16.enumerated() {
+        var char = c, glyph = CGGlyph()
+        var point = CGPoint(x:40+i*19,y:30)
+        precondition(CTFontGetGlyphsForCharacters(font,&char,&glyph,1))
+        CTFontDrawGlyphs(font,&glyph,&point,1,context)
+    }
+    let line = CGRect(x:40,y:25,width:title.count*19,height:2)
+    context.fill(line)
+    context.fill(line.offsetBy(dx:400,dy:0))
+    let candidates = LinkPosition(context.makeImage()!)!.underlines(in:clip)
+    precondition(candidates.count == 1 && candidates[0].contains(CGPoint(x:130,y:40)))
+    context.setFillColor(gray:0,alpha:1)
+    context.fill(CGRect(x:0,y:0,width:1100,height:100))
+    context.setFillColor(gray:1,alpha:1)
     for (i,c) in "(\(commit))".utf16.enumerated() {
         var char = c, glyph = CGGlyph()
         var point = CGPoint(x:40+i*19,y:30)

@@ -9,6 +9,16 @@ struct TextLink: Equatable {
     var signature: Int?
     var followedBySpace = true
 
+    var isPreview: Bool { range.location == NSNotFound }
+
+    static func webURL(_ raw: String) -> URL? {
+        guard raw.utf16.count <= 4096, !raw.contains("\\"), raw.rangeOfCharacter(from:.whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              let url = URL(string:raw), let host = url.host, !host.isEmpty,
+              url.user == nil, url.password == nil,
+              ["http","https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
+
     private static let pattern = try! NSRegularExpression(
         pattern:#"(?<![\p{L}\p{N}_])https?://[^\s<>"'`“”‘’「」『』\p{Cc}\p{Cf}]+"#,options:.caseInsensitive)
 
@@ -47,9 +57,7 @@ struct TextLink: Equatable {
             let length = raw.utf16.count
             // Another link may immediately follow the closing bracket.
             cursor = match.range.location + length
-            guard length <= 4096, !raw.contains("\\"), let url = URL(string:String(raw)),
-                  let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
-                  ["http","https"].contains(url.scheme?.lowercased() ?? "") else { continue }
+            guard let url = webURL(String(raw)) else { continue }
             let space = cursor == source.length || UnicodeScalar(source.character(at:cursor)).map {
                 CharacterSet.whitespacesAndNewlines.contains($0)
             } == true
@@ -167,7 +175,16 @@ struct TextLinks {
         guard !Task.isCancelled, let shot = await ZoomImage.capture(clip,in:scope),
               let locator = LinkPosition(shot.image) else { return nil }
         let local = clip.offsetBy(dx:-scope.screen.minX,dy:-scope.screen.minY)
-        let positioned = locator.locate(links.items,in:local).compactMap { item -> TextLink? in
+        var candidates = locator.locate(links.items,in:local)
+        if var preview = GhosttyPreview(scope,area:links.element,clip:clip) {
+            for frame in locator.underlines(in:local) {
+                guard !Task.isCancelled else { return nil }
+                guard !candidates.contains(where:{ $0.frame?.intersects(frame) == true }),
+                      let url = await preview.url(at:frame) else { continue }
+                candidates.append(TextLink(url:url,range:NSRange(location:NSNotFound,length:0),frame:frame))
+            }
+        }
+        let positioned = candidates.compactMap { item -> TextLink? in
             guard let frame = item.frame,
                   let signature = shot.signature(in:[frame.offsetBy(dx:scope.screen.minX,dy:scope.screen.minY)]) else { return nil }
             var verified = item
@@ -182,7 +199,7 @@ struct TextLinks {
               let frame = Hint.bounds(area), frame.intersects(scope.screen),
               let (text,offset) = read(area), !Task.isCancelled else { return nil }
         let matches = TextLink.extract(text,offset:offset)
-        guard !matches.isEmpty else { return nil }
+        guard !matches.isEmpty || GhosttyPreview.supported(scope.pid) else { return nil }
         var names: CFArray?
         let supported = AXUIElementCopyParameterizedAttributeNames(area,&names) == .success &&
             (names as? [String])?.contains(kAXBoundsForRangeParameterizedAttribute) == true
@@ -203,8 +220,12 @@ struct TextLinks {
         guard let signature = link.signature else { return fresh.items.contains(link) }
         let region = frame.offsetBy(dx:scope.screen.minX,dy:scope.screen.minY)
         guard let clip, clip.contains(region),
-              fresh.items.contains(where:{ $0.url == link.url && $0.range == link.range }),
-              let shot = await ZoomImage.capture(clip,in:scope) else { return false }
-        return shot.signature(in:[region]) == signature
+              let shot = await ZoomImage.capture(clip,in:scope),
+              shot.signature(in:[region]) == signature else { return false }
+        if link.isPreview {
+            guard var preview = GhosttyPreview(scope,area:element,clip:clip) else { return false }
+            return await preview.url(at:frame) == link.url
+        }
+        return fresh.items.contains(where:{ $0.url == link.url && $0.range == link.range })
     }
 }

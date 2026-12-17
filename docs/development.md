@@ -72,6 +72,17 @@ flowchart TD
 ./scripts/test-scan.sh
 ```
 
+### Ghostty 터미널 링크
+
+Ghostty의 일반 셸과 Herdr 안에서 각각 실행합니다. 포인터를 창 안에 두고 ⌃⌘E를 누르면 같은 주소를 가리키는 두 제목에 각각 라벨이 붙고, 가운데 밑줄에는 붙지 않아야 합니다.
+
+```sh
+for title in 'Draft PR #123' 'Plain text' 'Draft PR #123'; do
+    if [ "$title" != 'Plain text' ]; then printf '\033]8;;https://example.invalid/pr/123\033\\'; fi
+    printf '\033[4;94m%s\033[0m\033]8;;\033\\\n' "$title"
+done
+```
+
 ### 라벨 표시 시간
 
 2026-12-16에 이전 버전 `c562b88`과 변경본을 같은 Mac에서 비교했습니다. 최적화 빌드로 각 조건을 12회씩 실행한 중앙값입니다. 단위는 ms입니다. 모의 탐색 시작부터 1200×800pt, 2배율 화면 밖 버퍼에 라벨을 그릴 때까지 측정했습니다. 실제 키 입력, 앱 간 접근성 통신, 모니터 출력 시간은 포함하지 않습니다.

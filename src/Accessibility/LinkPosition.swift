@@ -114,6 +114,37 @@ struct LinkPosition {
         return result
     }
 
+    // Ghostty draws a solid underline across cells. Only propose runs with ink above them.
+    func underlines(in clip: CGRect) -> [CGRect] {
+        var found = [CGRect]()
+        let scale = CGAffineTransform(scaleX:clip.width/CGFloat(width),y:clip.height/CGFloat(height))
+        for y in 20..<(height-3) {
+            if Task.isCancelled { return [] }
+            let row = y*width
+            var x = 0
+            while x < width {
+                let start = x, ink = gray[row+x]
+                repeat { x += 1 } while x < width && gray[row+x] == ink
+                guard x-start >= 40 else { continue }
+                var edges = 0, strokes = 0
+                for column in stride(from:start,to:x,by:4) {
+                    let i = row+column
+                    guard abs(Int(gray[i-width])-Int(ink)) > 32,
+                          abs(Int(gray[i+3*width])-Int(ink)) > 32 else { continue }
+                    edges += 1
+                    if (4...20).contains(where:{ abs(Int(gray[i-width*$0])-Int(ink)) < 20 }) {
+                        strokes += 1
+                    }
+                }
+                guard edges*5 >= x-start, strokes*20 >= x-start else { continue }
+                let box = CGRect(x:start,y:y-20,width:x-start,height:22)
+                found.append(box.applying(scale).offsetBy(dx:clip.minX,dy:clip.minY))
+                if found.count == 24 { return found }
+            }
+        }
+        return found
+    }
+
     func locate(_ links: [TextLink], in clip: CGRect) -> [TextLink] {
         let candidates = links.compactMap(Candidate.init)
         guard !candidates.isEmpty else { return [] }
