@@ -165,29 +165,36 @@ struct ScrollTarget {
 
         func end(for delta: Int32) -> Double { delta > 0 ? low : high }
 
-        func jump(_ delta: Int32) -> Bool {
+        func move(_ delta: Int32, progress: Double) -> Bool {
+            let end = end(for:delta)
+            let next = progress == 1 ? end : value + (end-value)*progress
             let key = kAXValueAttribute as CFString
-            return AXUIElementSetAttributeValue(element,key,NSNumber(value:end(for:delta))) == .success
+            return AXUIElementSetAttributeValue(element,key,NSNumber(value:next)) == .success
         }
     }
 
-    enum State { case ready(Bar?), edge, invalid }
+    enum State { case ready(Bar?), paused, invalid }
 
     func state(for delta: Int32, bar: Bar?) -> State {
         // Only stop scroll chaining to an enclosing pane. At the outermost
         // level a terminal can route the wheel to a TUI while its bar stays put.
-        if nested, let bar, bar.value == bar.end(for:delta) { return .edge }
+        if nested, let bar, bar.value == bar.end(for:delta) { return .paused }
         return .ready(bar)
     }
 
     func state(for delta: Int32, jumping: Bool) async -> State {
-        guard !Task.isCancelled, Hint.focusedWindow(scope.pid) == scope.window,
-              Hint.bounds(scope.window) == windowBounds,
-              Hint.document(scope.window) == scope.document, Self.focused(scope.pid) == focus,
-              let leaf = Self.hit(point,in:scope) else { return .invalid }
+        guard !Task.isCancelled, let window = Hint.focusedWindow(scope.pid),
+              let bounds = Hint.bounds(window) else { return .paused }
+        guard window == scope.window, bounds == windowBounds else { return .invalid }
+        let document = Hint.document(window)
+        let focused = Self.focused(scope.pid)
+        if document == nil && scope.document != nil || focused == nil && focus != nil { return .paused }
+        guard document == scope.document, focused == focus else { return .invalid }
+        // Rows can disappear between hit testing and walking their parents.
+        guard let leaf = Self.hit(point,in:scope) else { return .paused }
         guard let element else { return .ready(nil) }
         guard let rect = Hint.bounds(element), rect.contains(point),
-              Self.ancestors(of:leaf,in:scope.window).contains(element) else { return .invalid }
+              Self.ancestors(of:leaf,in:scope.window).contains(element) else { return .paused }
         guard nested || jumping, let bar = Hint.related(element,kAXVerticalScrollBarAttribute),
               let value = Hint.attribute(bar,kAXValueAttribute) as? Double else { return .ready(nil) }
         // AppKit scroll bars expose a normalized value without min/max.

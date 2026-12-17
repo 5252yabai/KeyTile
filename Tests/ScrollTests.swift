@@ -15,6 +15,14 @@ func checkScrolling() {
         return values
     }
     for hz: Double in [60,90,120,144] {
+        for web in [false,true] {
+            let frames = Int(hz * (web ? 0.46 : 0.28))
+            let progress = (0...frames).map { ScrollMotion.jumpProgress(Double($0)/Double(frames),web:web) }
+            precondition(progress.first == 0 && progress.last == 1)
+            precondition(zip(progress,progress.dropFirst()).allSatisfy { $0 < $1 })
+            if web { precondition(progress[frames/4] * 300_000 < 400) }
+            else { precondition(progress[1] < 0.02 && progress[frames-1] > 0.98) }
+        }
         press(38)
         motion.release(38)
         let tap = finish(hz)
@@ -105,7 +113,7 @@ func checkScrolling() {
     for sign: Int32 in [-1,1] {
         let bar = ScrollTarget.Bar(element:main.element!,value:sign > 0 ? 0 : 1,low:0,high:1)
         guard case .ready = main.state(for:sign,bar:bar),
-              case .edge = nested.state(for:sign,bar:bar),
+              case .paused = nested.state(for:sign,bar:bar),
               case .ready = nested.state(for:-sign,bar:bar) else { preconditionFailure() }
         let jump = ScrollSession.wheel(sign * 300_000,at:main.point)!
         precondition(NSEvent(cgEvent:jump)?.scrollingDeltaY == CGFloat(sign) * 300_000)

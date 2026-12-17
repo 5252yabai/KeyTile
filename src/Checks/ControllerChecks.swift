@@ -338,6 +338,14 @@ extension Controller {
             precondition(distance == -60 && !session.motion.moving)
             session.stop()
         }
+        for state: ScrollTarget.State in [.paused,.ready(nil)] {
+            press(38)
+            guard case .paused = applyScrollState(state,elapsed:.milliseconds(200),session:session)
+                else { preconditionFailure() }
+            precondition(scrolling === session && panel.isVisible && session.movement == nil)
+            press(40)
+            precondition(session.motion.held == 40)
+        }
         press(38)
         precondition(session.motion.held == 38)
         panel.sendEvent(NSEvent.keyEvent(with:.keyUp,location:.zero,modifierFlags:[],timestamp:0,

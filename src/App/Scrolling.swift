@@ -40,6 +40,11 @@ struct ScrollMotion {
         }
     }
 
+    static func jumpProgress(_ fraction: Double, web: Bool) -> Double {
+        // Web panes rarely expose the distance. Start slowly even for a long document.
+        web ? pow(fraction,5) : fraction*fraction*(3-2*fraction)
+    }
+
     private static let rampDuration = 0.12
     private var steps = [Step]()
     private var remainder = 0.0
@@ -270,15 +275,20 @@ extension Controller {
             session.stop()
             return .invalid
         }
-        guard ContinuousClock.now - started < .milliseconds(200),
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == region.scope.pid else {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == region.scope.pid else {
             panel.orderOut(nil)
             return .invalid
         }
+        return applyScrollState(state,elapsed:ContinuousClock.now - started,session:session)
+    }
+
+    func applyScrollState(_ state: ScrollTarget.State, elapsed: Duration, session: ScrollSession) -> ScrollTarget.State {
         switch state {
         case .invalid: panel.orderOut(nil)
-        case .edge: session.stop()
-        case .ready: break
+        case .ready where elapsed < .milliseconds(200): break
+        case .paused, .ready:
+            session.stop()
+            return .paused
         }
         return state
     }
@@ -300,40 +310,67 @@ extension Controller {
 
     private func jump(_ direction: Int32, in region: ScrollTarget, session: ScrollSession) async {
         guard case .ready(let bar) = await checkedState(direction,in:region,session:session,jumping:true),
-              !checking else { return }
-        if region.web {
-            // One wheel event keeps the jump aimed at the selected overflow pane.
-            postWheel(direction * 300_000,to:region)
-            return
+              !checking, let screen = target else { return }
+        let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        func animate(_ duration: TimeInterval, _ update: (Double) async -> Bool) async -> Bool {
+            if reduced { return await update(1) }
+            let frames = DisplayFrames(screen:screen)
+            defer { frames.stop() }
+            let began = CACurrentMediaTime()
+            for await now in frames.ticks {
+                guard !Task.isCancelled else { return false }
+                let fraction = min(1,max(0,(now-began)/duration))
+                guard await update(ScrollMotion.jumpProgress(fraction,web:region.web)) else { return false }
+                if fraction == 1 { return true }
+            }
+            return false
         }
-        if let bar {
-            // A writable terminal scrollbar can control unrelated scrollback.
-            // Confirm the selected content actually moves it before setting it.
+
+        if !region.web, let bar {
+            // A terminal scrollbar may control unrelated scrollback. Probe it first.
             guard postWheel(direction * 60,to:region) else { return }
             try? await Task.sleep(for:.milliseconds(75))
             guard case .ready(let current) = await checkedState(direction,in:region,session:session,jumping:true),
                   let current, current.element == bar.element else { return }
             if direction > 0 ? current.value < bar.value : current.value > bar.value {
                 if current.value == current.end(for:direction) { return }
-                if current.jump(direction) { lastScroll = .now; return }
+                var writable = true
+                _ = await animate(0.28) { progress in
+                    guard case .ready(let next) = await checkedState(direction,in:region,session:session,jumping:true),
+                          next?.element == current.element else { return false }
+                    writable = current.move(direction,progress:progress)
+                    if writable { lastScroll = .now }
+                    return writable
+                }
+                if writable { return }
             }
         }
-        // Terminals can turn wheel notches into individual keys, and may
-        // only refresh AX character counts after scrolling pauses. Wait for
-        // that refresh before extending the burst. Never queue a long jump.
+
         let deadline = ContinuousClock.now + .seconds(1)
-        func burst(_ count: Int, points: Int32) async -> Bool {
-            for i in 0..<count {
-                if i > 0 { try? await Task.sleep(for:.milliseconds(35)) }
-                guard ContinuousClock.now < deadline,
-                      await sendScroll(direction * points,to:region,session:session) else { return false }
+        func travel(_ points: Int32, over duration: TimeInterval, limit: Int32 = .max) async -> Bool {
+            var sent: Int32 = 0
+            return await animate(duration) { progress in
+                let next = Int32((Double(points)*progress).rounded())
+                // Keep terminal events bounded on slow frames and with Reduce Motion.
+                while sent < next {
+                    let delta = min(limit,next-sent)
+                    guard ContinuousClock.now < deadline,
+                          await sendScroll(direction * delta,to:region,session:session) else { return false }
+                    sent += delta
+                    if sent < next { try? await Task.sleep(for:.milliseconds(35)) }
+                }
+                return true
             }
-            return true
         }
+        if region.web {
+            _ = await travel(300_000,over:0.46)
+            return
+        }
+        // Only extend the bounded terminal jump after scrollback has refreshed.
         let initial = await region.textLength()
-        guard await burst(4,points:1500), let initial else { return }
+        guard await travel(6_000,over:0.22,limit:1_500), let initial else { return }
         try? await Task.sleep(for:.milliseconds(320))
         guard let length = await region.textLength(), length != initial else { return }
-        _ = await burst(7,points:3000)
+        _ = await travel(21_000,over:0.3,limit:3_000)
     }
 }
