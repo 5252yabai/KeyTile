@@ -207,7 +207,7 @@ final class Canvas: NSView {
         }
         var actions = [("",hover ? "라벨 입력으로 포인터 이동" : "라벨 입력으로 클릭")]
         if !hover { actions.append(("⇧","우클릭")) }
-        actions += [("Space",hover ? "클릭" : "이동"),("⌫","되돌리기")]
+        actions.append(("Space",hover ? "클릭" : "이동"))
         if NSScreen.screens.count > 1 { actions.append(("Tab","다음 화면")) }
         return actions
     }

@@ -369,14 +369,6 @@ func quartzPoint(_ p: CGPoint, screen: NSScreen) -> CGPoint {
             invalidateHints()
             cache.remember(area)
             show(screen,hints:true)
-        case 51:
-            if !canvas.prefix.isEmpty { canvas.prefix = "" }
-            else if canvas.hover { canvas.hover = false }
-            else {
-                clearLinks()
-                if canvas.loading { canvas.hints = [] }
-                canvas.hintMode = false
-            }
         case 44: return
         case 49: canvas.hover.toggle()
         default:
